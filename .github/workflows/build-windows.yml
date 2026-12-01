@@ -26,7 +26,7 @@ jobs:
         uses: haskell-actions/setup@v2
         with:
           ghc-version: "9.4.7"
-          cabal-version: "3.8.1.0"
+          cabal-version: "3.12.1.0"
 
       - name: Cache Cabal store
         uses: actions/cache@v4
@@ -37,9 +37,6 @@ jobs:
           key: windows-ghc-9.4.7-${{ hashFiles('*.cabal', 'cabal.project*') }}
           restore-keys: |
             windows-ghc-9.4.7-
-
-      - name: Update Cabal package list
-        run: cabal update
 
       - name: Build postscript-gui.exe
         shell: msys2 {0}
