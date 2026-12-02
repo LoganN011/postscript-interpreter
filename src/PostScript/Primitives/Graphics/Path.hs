@@ -58,7 +58,7 @@ popPoint = do
 pushPt :: (Double, Double) -> Interpreter ()
 pushPt (x, y) = push (PSReal x) >> push (PSReal y)
 
--- Helper to retrieve current point in user coordinates, or raise error
+-- Invert CTM to convert device-space currentPoint back to user coordinates
 getUserCurrentPoint :: String -> Interpreter (Double, Double, Matrix)
 getUserCurrentPoint op = do
   gs <- gets gState
@@ -93,7 +93,7 @@ psCurrentpoint = do
   (xu, yu, _) <- getUserCurrentPoint "currentpoint"
   pushPt (xu, yu)
 
--- 'moveto': x y moveto -> starts a new subpath at (x, y)
+-- 'moveto': x y moveto -> starts a new subpath at (x, y) transformed early by current CTM
 psMoveto :: Interpreter ()
 psMoveto = do
   pt <- popPoint

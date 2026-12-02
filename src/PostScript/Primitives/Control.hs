@@ -101,7 +101,7 @@ psXor = do
     (PSInteger x, PSInteger y) -> push (PSInteger (x `xor` y))
     _ -> error "Type error: xor arguments must be bools or ints"
 
--- 'bitshift': int shift bitshift -> int'
+-- 'bitshift': int shift bitshift -> int' (positive shifts left, negative shifts right)
 psBitshift :: Interpreter ()
 psBitshift = do
   s <- pop
@@ -141,7 +141,7 @@ psRepeat evalProg = do
            in go n
     _ -> error "Type error: repeat expected non-negative int and proc"
 
--- 'for': init step limit proc for ->
+-- 'for': init step limit proc for -> - (pushes counter before each proc call; stops past limit)
 psFor :: ([Object] -> Interpreter ()) -> Interpreter ()
 psFor evalProg = do
   code <- toCode <$> pop
@@ -181,7 +181,7 @@ psExec evalProg = do
     PSOperator _ -> evalProg [obj]
     other -> push other
 
--- 'bind': proc bind -> proc (inlines builtin operators recursively)
+-- 'bind': proc bind -> proc (early-binds builtin symbols to PSOperator for speed & safety against shadowing)
 psBind :: Interpreter ()
 psBind = do
   obj <- pop
@@ -189,6 +189,7 @@ psBind = do
     PSBlock objs -> bindObj (PSBlock objs) >>= push
     other -> push other
 
+-- Recursively replace builtin PSSymbols with PSOperator inside a PSBlock
 bindObj :: Object -> Interpreter Object
 bindObj (PSBlock objs) = PSBlock <$> mapM bindObj objs
 bindObj (PSSymbol name) = do

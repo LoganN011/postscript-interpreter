@@ -56,11 +56,11 @@ clamp01 x = max 0.0 (min 1.0 x)
 
 -- Graphics state stack
 
--- 'gsave': push copy of current GraphicsState onto stack
+-- 'gsave': push copy of GraphicsState onto gStateStack (does NOT save dict/array heaps)
 psGsave :: Interpreter ()
 psGsave = modify (\s -> s {gStateStack = gState s : gStateStack s})
 
--- 'grestore': pop and restore previous GraphicsState
+-- 'grestore': pop and restore previous GraphicsState from gStateStack
 psGrestore :: Interpreter ()
 psGrestore = do
   st <- get
@@ -76,7 +76,7 @@ psGrestoreall = do
     (bottom : _) -> put (st {gState = bottom, gStateStack = []})
     [] -> return ()
 
--- 'save': -> save (creates VM state snapshot & pushes save token)
+-- 'save': -> save (O(1) VM snapshot of dictHeap, arrayHeap, gState; does NOT snapshot operandStack)
 psSave :: Interpreter ()
 psSave = do
   st <- get
@@ -275,17 +275,17 @@ psStroke :: Interpreter ()
 psStroke = recordDrawAction $ \gs path ->
   (renderStrokeToSVG gs path, DrawStroke gs path)
 
--- 'fill': fill interior of currentPath (nonzero rule) and clear path
+-- 'fill': fill interior of currentPath using nonzero winding number rule and clear path
 psFill :: Interpreter ()
 psFill = recordDrawAction $ \gs path ->
   (renderFillToSVG gs False path, DrawFill gs False path)
 
--- 'eofill': fill interior of currentPath (evenodd rule) and clear path
+-- 'eofill': fill interior of currentPath using even-odd rule and clear path
 psEofill :: Interpreter ()
 psEofill = recordDrawAction $ \gs path ->
   (renderFillToSVG gs True path, DrawFill gs True path)
 
--- 'clip': intersect clipping path with currentPath (path retained)
+-- 'clip': set clipPath from currentPath (NOTE: currentPath is retained, not cleared)
 psClip :: Interpreter ()
 psClip = modifyGState $ \gs ->
   case currentPath gs of

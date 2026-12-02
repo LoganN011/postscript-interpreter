@@ -149,7 +149,7 @@ escapeXML ('"' : cs) = "&quot;" ++ escapeXML cs
 escapeXML ('\'' : cs) = "&apos;" ++ escapeXML cs
 escapeXML (c : cs) = c : escapeXML cs
 
--- Format scalable SVG text element
+-- Format SVG <text> element with local matrix counter-flipping the outer Y-inversion
 renderTextToSVG :: GraphicsState -> (Double, Double) -> String -> String
 renderTextToSVG gs (x, y) text =
   let color = fmtRGB (rgbColor gs)
@@ -196,7 +196,7 @@ renderTextToSVG gs (x, y) text =
           ++ escapeXML text
           ++ "</text>"
 
--- Wrap canvas elements in root SVG tag with Y-axis inversion
+-- Wrap SVG elements in root <svg> with Y-axis flip (PostScript bottom-left -> SVG top-left)
 generateSVGDocument :: Double -> Double -> [String] -> String
 generateSVGDocument w h elems =
   unlines

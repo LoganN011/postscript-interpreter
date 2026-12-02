@@ -23,29 +23,29 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import PostScript.Types
 
--- Push Object onto the operand stack
+-- Push an Object onto the top of operandStack (LIFO)
 push :: Object -> Interpreter ()
 push obj = modify (\s -> s {operandStack = obj : operandStack s})
 
--- Pop Object off the operand stack
+-- Pop the top Object off operandStack (errors on stack underflow)
 pop :: Interpreter Object
 pop = state $ \s -> case operandStack s of
   (x : xs) -> (x, s {operandStack = xs})
   [] -> error "stack empty"
 
--- Look at the top Object on the operand stack
+-- Inspect the top Object on operandStack without removing it
 peek :: Interpreter Object
 peek = gets $ \s -> case operandStack s of
   (x : _) -> x
   [] -> error "stack empty on peek"
 
--- Pop top two items of the operand stack: returns (top, second)
+-- Pop top two items from operandStack: returns (top, second)
 popTwo :: Interpreter (Object, Object)
 popTwo = state $ \s -> case operandStack s of
   (x : y : xs) -> ((x, y), s {operandStack = xs})
   _ -> error "stack empty on popTwo"
 
--- Search the dictionary stack from top to bottom
+-- Dynamic scoping: search dictStack top-to-bottom for a key
 lookupDict :: String -> Interpreter (Maybe Object)
 lookupDict key = gets $ \s ->
   let heap = dictHeap s
@@ -55,17 +55,17 @@ lookupDict key = gets $ \s ->
         Nothing -> go rest
    in go (dictStack s)
 
--- Bind a key-value pair in the active (top) dictionary
+-- Bind a key-value pair in currentdict (top of dictStack, per PostScript 'def' rule)
 defineSymbol :: String -> Object -> Interpreter ()
 defineSymbol key val = modify $ \s -> case dictStack s of
   [] -> error "no active dictionary"
   (did : _) -> s {dictHeap = Map.adjust (Map.insert key val) did (dictHeap s)}
 
--- Push a dictionary onto the dictionary stack
+-- Push a dictionary ID onto dictStack (used by 'begin')
 pushDict :: Int -> Interpreter ()
 pushDict did = modify (\s -> s {dictStack = did : dictStack s})
 
--- Pop a dictionary off the dictionary stack (cannot pop root system dict)
+-- Pop the top dictionary off dictStack (cannot pop the root systemdict)
 popDict :: Interpreter Int
 popDict = do
   dids <- gets dictStack
@@ -73,14 +73,14 @@ popDict = do
     (did : ds@(_ : _)) -> modify (\s -> s {dictStack = ds}) >> return did
     _ -> error "Cannot pop root dictionary"
 
--- Allocate a new array on the heap
+-- Allocate a mutable array on arrayHeap and return its PSArray ID reference
 newArray :: [Object] -> Interpreter Object
 newArray xs = do
   aid <- gets nextId
   modify (\s -> s {arrayHeap = Map.insert aid xs (arrayHeap s), nextId = aid + 1})
   return (PSArray aid)
 
--- Allocate a new dictionary on the heap
+-- Allocate a mutable dictionary on dictHeap and return its PSDict ID reference
 newDict :: Map String Object -> Interpreter Object
 newDict d = do
   did <- gets nextId

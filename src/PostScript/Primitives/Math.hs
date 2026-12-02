@@ -82,7 +82,7 @@ psDiv = do
     (Just x, Just y) -> push (PSReal (x / y))
     _ -> error "Type error: arguements must be numbers in div"
 
--- 'idiv': int1 int2 idiv -> integer quotient
+-- 'idiv': int1 int2 idiv -> integer quotient (truncates toward zero via quot, per PLRM)
 psIdiv :: Interpreter ()
 psIdiv = do
   b <- pop
@@ -92,7 +92,7 @@ psIdiv = do
     (PSInteger x, PSInteger y) -> push (PSInteger (x `quot` y))
     _ -> error "Type error: arguements must be numbers in Idiv"
 
--- 'mod': int1 int2 mod -> remainder
+-- 'mod': int1 int2 mod -> remainder (sign matches dividend via rem, per PLRM)
 psMod :: Interpreter ()
 psMod = do
   b <- pop
@@ -175,7 +175,7 @@ psAtan = do
       push (PSReal normalized)
     _ -> error "type error: arguements must be numbers in atan"
 
--- 'cos': angle(deg) cos -> cosine
+-- 'cos': angle(deg) cos -> cosine (snaps |x| < 1e-12 to 0.0 to avoid pi rounding noise)
 psCos :: Interpreter ()
 psCos = do
   val <- pop
@@ -186,7 +186,7 @@ psCos = do
        in push (PSReal clean)
     Nothing -> error "type error: arguements must be numbers in Cos"
 
--- 'sin': angle(deg) sin -> sine
+-- 'sin': angle(deg) sin -> sine (snaps |x| < 1e-12 to 0.0 to avoid pi rounding noise)
 psSin :: Interpreter ()
 psSin = do
   val <- pop

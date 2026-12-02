@@ -217,10 +217,11 @@ psCvx =
       | otherwise -> push (PSSymbol s)
     other -> push other
 
--- Delimiters and Marks: [, ], <<, >>, counttomark, cleartomark
+-- Delimiters and Marks: push/count/clear PSMark for '[' ']' and '<<' '>>'
 psMark :: Interpreter ()
 psMark = push PSMark
 
+-- 'counttomark': mark ... counttomark -> mark ... int (items above top mark)
 psCountToMark :: Interpreter ()
 psCountToMark = do
   st <- gets operandStack
@@ -228,15 +229,19 @@ psCountToMark = do
     (items, PSMark : _) -> push (PSInteger (length items))
     _ -> error "unmatched mark on counttomark"
 
+-- 'cleartomark': mark ... cleartomark -> - (pops items down through top mark)
 psClearToMark :: Interpreter ()
 psClearToMark = () <$ popToMark
 
+-- '<<': -> mark (opens dictionary literal)
 psStartDict :: Interpreter ()
 psStartDict = psMark
 
+-- ']': mark obj1 ... objN ] -> array (collects items since mark in push order)
 psEndArray :: Interpreter ()
 psEndArray = popToMark >>= newArray >>= push
 
+-- '>>': mark k1 v1 ... kN vN >> -> dict (builds dict from key/value pairs since mark)
 psEndDict :: Interpreter ()
 psEndDict = do
   items <- popToMark
@@ -247,6 +252,7 @@ psEndDict = do
     chunk2 [] = []
     chunk2 [_] = error "dict literal requires even number of items"
 
+-- Pop items down to top PSMark and return them in original push order
 popToMark :: Interpreter [Object]
 popToMark = do
   st <- gets operandStack
@@ -255,34 +261,39 @@ popToMark = do
     (PSMark : remaining) -> modify (\s -> s {operandStack = remaining}) >> return (reverse items)
     _ -> error "unmatched mark"
 
--- Output and formatting
+-- Emit string via PSState's printAction (stdout by default, IORef in tests)
 outputStr :: String -> Interpreter ()
 outputStr str = gets printAction >>= \act -> liftIO (act str)
 
+-- 'pstack': prints entire stack non-destructively using '==' (PostScript syntax)
 psPstack :: Interpreter ()
 psPstack = do
   st <- gets operandStack
   h <- gets arrayHeap
   mapM_ (\o -> outputStr (formatObject h True o ++ "\n")) st
 
+-- 'stack': prints entire stack non-destructively using '=' (human-readable)
 psStack :: Interpreter ()
 psStack = do
   st <- gets operandStack
   h <- gets arrayHeap
   mapM_ (\o -> outputStr (formatObject h False o ++ "\n")) st
 
+-- '=': any = -> - (pops top item and prints human-readable form)
 psPrintEq :: Interpreter ()
 psPrintEq = do
   o <- pop
   h <- gets arrayHeap
   outputStr (formatObject h False o ++ "\n")
 
+-- '==': any == -> - (pops top item and prints PostScript syntax form)
 psPrintDebug :: Interpreter ()
 psPrintDebug = do
   o <- pop
   h <- gets arrayHeap
   outputStr (formatObject h True o ++ "\n")
 
+-- 'print': str print -> - (pops string and writes raw characters without newline)
 psPrint :: Interpreter ()
 psPrint =
   pop >>= \case

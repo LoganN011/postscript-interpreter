@@ -197,6 +197,7 @@ import PostScript.Primitives.Stack
   )
 import PostScript.Types (Interpreter, Object (..), PSState (..), defaultSystemDict)
 
+-- Execute a flat [Object] token list sequentially; stops early on 'quit' or 'exit'
 evalProgram :: [Object] -> Interpreter ()
 evalProgram [] = return ()
 evalProgram (x : xs) = do
@@ -207,7 +208,10 @@ evalProgram (x : xs) = do
       evalObject x
       evalProgram xs
 
--- Evaluates a single PostScript object according to PostScript semantics
+-- PostScript object evaluation rules:
+-- PSOperator (from //name or bind) runs builtin directly;
+-- PSSymbol looks up dictStack top-to-bottom (executes blocks/ops, pushes values, or falls back to builtins);
+-- all literals (numbers, strings, /names, {blocks}, dicts, arrays) push onto operandStack.
 evalObject :: Object -> Interpreter ()
 evalObject (PSOperator name) = executeBuiltin name
 evalObject (PSSymbol name) = do
