@@ -1,0 +1,64 @@
+name: Build Windows GUI
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 & FreeGLUT
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: false
+          install: >-
+            mingw-w64-x86_64-freeglut
+
+      - name: Setup GHC & Cabal
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.4.7"
+          cabal-version: "3.12.1.0"
+
+      - name: Cache Cabal store
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Roaming/cabal/store
+            dist-newstyle
+          key: windows-ghc-9.4.7-${{ hashFiles('*.cabal', 'cabal.project*') }}
+          restore-keys: |
+            windows-ghc-9.4.7-
+
+      - name: Build postscript-gui.exe
+        shell: msys2 {0}
+        run: |
+          MINGW_WIN=$(cygpath -m /mingw64)
+          cabal build postscript-gui \
+            --extra-include-dirs="$MINGW_WIN/include" \
+            --extra-lib-dirs="$MINGW_WIN/lib"
+
+      - name: Package Windows executable & FreeGLUT DLL
+        shell: msys2 {0}
+        run: |
+          mkdir -p release-windows
+          EXE_PATH=$(cabal list-bin postscript-gui)
+          cp "$EXE_PATH" release-windows/postscript-gui.exe
+          cp /mingw64/bin/libfreeglut.dll release-windows/ 2>/dev/null || true
+          cp /mingw64/bin/freeglut.dll release-windows/ 2>/dev/null || true
+          ls -la release-windows
+
+      - name: Upload Windows GUI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: postscript-gui-windows-x64
+          path: release-windows/
+          retention-days: 30
