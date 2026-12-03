@@ -129,7 +129,7 @@ renderSubpath effW cap join pts = case pts of
 -- | Render a crisp 1px-minimum dot as a 4-vertex quad, clipped to page bounds
 renderPixelDot :: Float -> Point -> Picture
 renderPixelDot hw pt@(x, y)
-  | not (isInsideRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH pt) = Blank
+  | not (isInsidePage pt) = Blank
   | otherwise =
       Polygon
         [ (x - hw, y - hw),
@@ -141,7 +141,7 @@ renderPixelDot hw pt@(x, y)
 -- | Render a zero-length dash dot for round (1) or square (2) line caps
 renderDot :: Float -> Int -> Point -> Picture
 renderDot effW cap pt@(x, y)
-  | not (isInsideRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH pt) = Blank
+  | not (isInsidePage pt) = Blank
   | cap == 1 = renderDisk (effW / 2.0) pt
   | cap == 2 =
       let hw = effW / 2.0
@@ -213,7 +213,7 @@ renderClippedLines pts =
       clipped =
         [ (p1', p2')
         | (p1, p2) <- segments,
-          Just (p1', p2') <- [clipSegmentToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH p1 p2]
+          Just (p1', p2') <- [clipSegmentToPage p1 p2]
         ]
    in Pictures [Line [p1, p2] | (p1, p2) <- clipped]
 
@@ -225,15 +225,15 @@ renderThickSubpath w cap join pts =
       clippedSegs =
         [ (p1', p2')
         | (p1, p2) <- segments,
-          Just (p1', p2') <- [clipSegmentToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH p1 p2]
+          Just (p1', p2') <- [clipSegmentToPage p1 p2]
         ]
       quads = [makeQuad strokeHalfW cap p1 p2 | (p1, p2) <- clippedSegs]
       joints =
         if join == 1 && length pts > 2
           then
-            [ makeDisk strokeHalfW pt
+            [ renderDisk strokeHalfW pt
             | pt <- init (drop 1 pts),
-              isInsideRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH pt
+              isInsidePage pt
             ]
           else []
       endCaps = case (cap, pts) of
@@ -262,8 +262,6 @@ renderThickSubpath w cap join pts =
                       (x2' + nx, y2' + ny),
                       (x1' + nx, y1' + ny)
                     ]
-
-    makeDisk r (x, y) = renderDisk r (x, y)
 
 -- | 12-sided polygon approximation for circular caps/dots
 renderDisk :: Float -> Point -> Picture
@@ -497,6 +495,12 @@ isInsideRect :: Float -> Float -> Float -> Float -> Point -> Bool
 isInsideRect minX maxX minY maxY (x, y) =
   x >= minX && x <= maxX && y >= minY && y <= maxY
 
+isInsidePage :: Point -> Bool
+isInsidePage = isInsideRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH
+
+clipSegmentToPage :: Point -> Point -> Maybe (Point, Point)
+clipSegmentToPage = clipSegmentToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH
+
 -- | Convert path segments into discrete continuous point paths
 segmentsToSubpaths :: [PathSegment] -> [[(Double, Double)]]
 segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
@@ -514,15 +518,16 @@ segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
           curr' = reverse sampled ++ currSub
        in go curr' acc (x3, y3) startPt rest
     go currSub acc _ startPt (Arc cx cy r a1 a2 : rest) =
-      let sampled = sampleArc False 24 cx cy r a1 a2
-          endPt = if null sampled then (cx, cy) else last sampled
-       in go (reverse sampled ++ currSub) acc endPt startPt rest
+      appendArc False cx cy r a1 a2 currSub acc startPt rest
     go currSub acc _ startPt (ArcN cx cy r a1 a2 : rest) =
-      let sampled = sampleArc True 24 cx cy r a1 a2
-          endPt = if null sampled then (cx, cy) else last sampled
-       in go (reverse sampled ++ currSub) acc endPt startPt rest
+      appendArc True cx cy r a1 a2 currSub acc startPt rest
     go currSub acc _ startPt (ClosePath : rest) =
       go (startPt : currSub) acc startPt startPt rest
+
+    appendArc isClockwise cx cy r a1 a2 currSub acc startPt rest =
+      let sampled = sampleArc isClockwise 24 cx cy r a1 a2
+          endPt = if null sampled then (cx, cy) else last sampled
+       in go (reverse sampled ++ currSub) acc endPt startPt rest
 
 -- | Sample points along a cubic Bézier curve
 sampleBezier :: Int -> (Double, Double) -> (Double, Double) -> (Double, Double) -> (Double, Double) -> [(Double, Double)]

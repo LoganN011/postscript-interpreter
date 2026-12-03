@@ -11,25 +11,21 @@ import Data.List (nubBy, sortOn)
 import PostScript (executeScript)
 import PostScript.Types (PSState)
 import System.Directory
-  ( createDirectoryIfMissing,
-    doesDirectoryExist,
+  ( doesDirectoryExist,
     doesFileExist,
-    findExecutable,
     listDirectory,
   )
-import System.Exit (ExitCode (..))
 import System.FilePath
   ( dropExtension,
     takeBaseName,
     takeExtension,
     (</>),
   )
-import System.Process (readProcessWithExitCode)
 import Types (TestCase (..))
 
 -- | Supported image extensions for reference images
 imageExtensions :: [String]
-imageExtensions = [".jpg", ".jpeg", ".png", ".bmp"]
+imageExtensions = [".jpg", ".png"]
 
 -- | Discover test cases from a specified target or standard fallback directories
 discoverTestCases :: Maybe FilePath -> IO [TestCase]
@@ -57,11 +53,14 @@ discoverTestCases mTarget = case mTarget of
     let uniqueCases = nubBy (\a b -> testName a == testName b) results
     pure (sortOn testName uniqueCases)
 
+isPostScriptFile :: FilePath -> Bool
+isPostScriptFile f = map toLower (takeExtension f) == ".ps"
+
 -- | Scan a directory (non-recursive) for .ps files
 scanDirectory :: FilePath -> IO [TestCase]
 scanDirectory dir = do
   entries <- listDirectory dir
-  let psFiles = filter (\f -> map toLower (takeExtension f) == ".ps") entries
+  let psFiles = filter isPostScriptFile entries
   cases <- mapM (makeTestCase . (dir </>)) psFiles
   pure (sortOn testName cases)
 
@@ -72,7 +71,7 @@ scanDirectoryRecursively dir = do
   let fullPaths = map (dir </>) entries
   files <- filterM doesFileExist fullPaths
   subdirs <- filterM doesDirectoryExist fullPaths
-  let psFiles = filter (\f -> map toLower (takeExtension f) == ".ps") files
+  let psFiles = filter isPostScriptFile files
   directCases <- mapM makeTestCase psFiles
   nestedCases <- concat <$> mapM scanDirectoryRecursively subdirs
   pure (directCases ++ nestedCases)
@@ -98,11 +97,9 @@ findPageImages psPath = do
   if not (null numbered)
     then pure numbered
     else do
-      -- 2. Check for single base image: <base>.jpg, <base>.png, etc.
+      -- 2. Check for single base image: <base>.jpg, <base>.png
       mSingle <- findFirstExisting [baseWithoutExt ++ ext | ext <- imageExtensions]
-      case mSingle of
-        Just single -> pure [single]
-        Nothing -> tryRenderWithGhostscript psPath
+      pure (maybe [] (: []) mSingle)
 
 -- | Find sequence of numbered images: base_1, base_2, ... up to 20
 findNumberedImages :: FilePath -> Int -> IO [FilePath]
@@ -110,11 +107,7 @@ findNumberedImages base pageNum
   | pageNum > 20 = pure []
   | otherwise = do
       let nStr = show pageNum
-          candidates =
-            [ base ++ sep ++ nStr ++ ext
-            | sep <- ["_", "-", ".", "_page", "-page"],
-              ext <- imageExtensions
-            ]
+          candidates = [base ++ "_" ++ nStr ++ ext | ext <- imageExtensions]
       mFound <- findFirstExisting candidates
       case mFound of
         Just path -> do
@@ -123,30 +116,6 @@ findNumberedImages base pageNum
         Nothing ->
           -- Stop at first missing page if pageNum > 1
           pure []
-
--- | If no reference images exist on disk, render pages using Ghostscript if available
-tryRenderWithGhostscript :: FilePath -> IO [FilePath]
-tryRenderWithGhostscript psPath = do
-  mGs <- findExecutable "gs"
-  case mGs of
-    Nothing -> pure []
-    Just gsBin -> do
-      let name = takeBaseName psPath
-          cacheDir = "/tmp/postscript_gui_cache" </> name
-      createDirectoryIfMissing True cacheDir
-      let outPattern = cacheDir </> "page_%d.jpg"
-          args =
-            [ "-sDEVICE=jpeg",
-              "-r150",
-              "-sOutputFile=" ++ outPattern,
-              "-dNOPAUSE",
-              "-dBATCH",
-              psPath
-            ]
-      (exitCode, _, _) <- readProcessWithExitCode gsBin args ""
-      case exitCode of
-        ExitSuccess -> findNumberedImages (cacheDir </> "page") 1
-        _ -> pure []
 
 findFirstExisting :: [FilePath] -> IO (Maybe FilePath)
 findFirstExisting [] = pure Nothing
