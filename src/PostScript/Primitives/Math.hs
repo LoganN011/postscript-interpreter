@@ -30,6 +30,8 @@ where
 
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (gets, modify)
+import Data.Bits (shiftL, shiftR, xor, (.&.))
+import Data.Word (Word32)
 import PostScript.Environment (pop, push, toDouble)
 import PostScript.Types
 import System.CPUTime (getCPUTime)
@@ -223,7 +225,11 @@ psCvr =
 psRand :: Interpreter ()
 psRand = do
   s <- gets randSeed
-  let next = (s * 1103515245 + 12345) `mod` 2147483648
+  let w0 = fromIntegral (if s <= 0 then 1 else s) :: Word32
+      w1 = w0 `xor` (w0 `shiftL` 13)
+      w2 = w1 `xor` (w1 `shiftR` 17)
+      w3 = w2 `xor` (w2 `shiftL` 5)
+      next = fromIntegral (w3 .&. 0x7fffffff)
   modify (\st -> st {randSeed = next})
   push (PSInteger next)
 

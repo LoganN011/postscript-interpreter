@@ -79,8 +79,7 @@ psSave = do
     ( \s ->
         s
           { nextId = sid + 1,
-            saveSnapshots = (sid, dictHeap s, arrayHeap s, gState s) : saveSnapshots s,
-            gStateStack = gState s : gStateStack s
+            saveSnapshots = (sid, dictHeap s, arrayHeap s, gState s) : saveSnapshots s
           }
     )
   push (PSSave sid)
