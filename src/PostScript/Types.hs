@@ -1,3 +1,4 @@
+-- Core PostScript data types, graphics state, and interpreter monad definition.
 module PostScript.Types where
 
 import Control.Monad.State.Strict (StateT)

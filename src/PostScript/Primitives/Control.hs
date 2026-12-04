@@ -1,39 +1,52 @@
-module PostScript.Primitives.Control where
+-- Relational, boolean, bitwise, and control-flow PostScript operators.
+module PostScript.Primitives.Control
+  ( psEq,
+    psNe,
+    psGt,
+    psGe,
+    psLt,
+    psLe,
+    psAnd,
+    psOr,
+    psNot,
+    psXor,
+    psBitshift,
+    psIf,
+    psIfelse,
+    psRepeat,
+    psFor,
+    psLoop,
+    psExit,
+    psExec,
+    psBind,
+  )
+where
 
 import Control.Monad.State.Strict (modify)
 import Data.Bits (complement, shift, xor, (.&.), (.|.))
-import PostScript.Environment (isBuiltin, lookupDict, pop, push, runLoopStep, toCode)
+import PostScript.Environment (isBuiltin, lookupDict, pop, push, runLoopStep, toCode, toDouble)
 import PostScript.Types
 
--- extract numeric values as Double
-toDouble :: Object -> Maybe Double
-toDouble (PSInteger n) = Just (fromIntegral n)
-toDouble (PSReal r) = Just r
-toDouble _ = Nothing
+-- Shared equality check for eq / ne
+evalEquality :: Bool -> Interpreter ()
+evalEquality expectEq = do
+  b <- pop
+  a <- pop
+  let eqVal = case (a, b) of
+        (PSInteger x, PSInteger y) -> x == y
+        (PSReal x, PSReal y) -> x == y
+        _ -> case (toDouble a, toDouble b) of
+          (Just x, Just y) -> x == y
+          _ -> a == b
+  push (PSBoolean (if expectEq then eqVal else not eqVal))
 
 -- 'eq': any1 any2 eq -> bool
 psEq :: Interpreter ()
-psEq = do
-  b <- pop
-  a <- pop
-  case (a, b) of
-    (PSInteger x, PSInteger y) -> push (PSBoolean (x == y))
-    (PSReal x, PSReal y) -> push (PSBoolean (x == y))
-    _ -> case (toDouble a, toDouble b) of
-      (Just x, Just y) -> push (PSBoolean (x == y))
-      _ -> push (PSBoolean (a == b))
+psEq = evalEquality True
 
 -- 'ne': any1 any2 ne -> bool
 psNe :: Interpreter ()
-psNe = do
-  b <- pop
-  a <- pop
-  case (a, b) of
-    (PSInteger x, PSInteger y) -> push (PSBoolean (x /= y))
-    (PSReal x, PSReal y) -> push (PSBoolean (x /= y))
-    _ -> case (toDouble a, toDouble b) of
-      (Just x, Just y) -> push (PSBoolean (x /= y))
-      _ -> push (PSBoolean (a /= b))
+psNe = evalEquality False
 
 -- Order comparison function
 compareNumbers :: (Double -> Double -> Bool) -> (Int -> Int -> Bool) -> String -> Interpreter ()
@@ -44,7 +57,7 @@ compareNumbers opReal opInt opName = do
     (PSInteger x, PSInteger y) -> push (PSBoolean (opInt x y))
     _ -> case (toDouble a, toDouble b) of
       (Just x, Just y) -> push (PSBoolean (opReal x y))
-      _ -> error ("Typer error: " ++ opName ++ " arguments must be numbers")
+      _ -> error ("Type error: " ++ opName ++ " arguments must be numbers")
 
 -- 'gt': num1 num2 gt -> bool
 psGt :: Interpreter ()
@@ -62,25 +75,23 @@ psLt = compareNumbers (<) (<) "lt"
 psLe :: Interpreter ()
 psLe = compareNumbers (<=) (<=) "le"
 
--- 'and': bool1 bool2 and -> bool | int1 int2 and -> int
-psAnd :: Interpreter ()
-psAnd = do
+-- Shared binary boolean/bitwise operator
+evalBoolOrInt :: (Bool -> Bool -> Bool) -> (Int -> Int -> Int) -> String -> Interpreter ()
+evalBoolOrInt opBool opInt opName = do
   b <- pop
   a <- pop
   case (a, b) of
-    (PSBoolean x, PSBoolean y) -> push (PSBoolean (x && y))
-    (PSInteger x, PSInteger y) -> push (PSInteger (x .&. y))
-    _ -> error "Type error: and arguments must be bools or ints"
+    (PSBoolean x, PSBoolean y) -> push (PSBoolean (opBool x y))
+    (PSInteger x, PSInteger y) -> push (PSInteger (opInt x y))
+    _ -> error ("Type error: " ++ opName ++ " arguments must be bools or ints")
+
+-- 'and': bool1 bool2 and -> bool | int1 int2 and -> int
+psAnd :: Interpreter ()
+psAnd = evalBoolOrInt (&&) (.&.) "and"
 
 -- 'or': bool1 bool2 or -> bool | int1 int2 or -> int
 psOr :: Interpreter ()
-psOr = do
-  b <- pop
-  a <- pop
-  case (a, b) of
-    (PSBoolean x, PSBoolean y) -> push (PSBoolean (x || y))
-    (PSInteger x, PSInteger y) -> push (PSInteger (x .|. y))
-    _ -> error "Type error: or arguments must be bools or ints"
+psOr = evalBoolOrInt (||) (.|.) "or"
 
 -- 'not': bool not -> bool | int not -> int
 psNot :: Interpreter ()
@@ -93,13 +104,7 @@ psNot = do
 
 -- 'xor': bool1 bool2 xor -> bool | int1 int2 xor -> int
 psXor :: Interpreter ()
-psXor = do
-  b <- pop
-  a <- pop
-  case (a, b) of
-    (PSBoolean x, PSBoolean y) -> push (PSBoolean (x /= y))
-    (PSInteger x, PSInteger y) -> push (PSInteger (x `xor` y))
-    _ -> error "Type error: xor arguments must be bools or ints"
+psXor = evalBoolOrInt (/=) xor "xor"
 
 -- 'bitshift': int shift bitshift -> int' (positive shifts left, negative shifts right)
 psBitshift :: Interpreter ()
@@ -186,7 +191,7 @@ psBind :: Interpreter ()
 psBind = do
   obj <- pop
   case obj of
-    PSBlock objs -> bindObj (PSBlock objs) >>= push
+    PSBlock _ -> bindObj obj >>= push
     other -> push other
 
 -- Recursively replace builtin PSSymbols with PSOperator inside a PSBlock

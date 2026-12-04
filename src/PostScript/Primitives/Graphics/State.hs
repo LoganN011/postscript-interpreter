@@ -1,3 +1,4 @@
+-- PostScript graphics state, color, stroke styling, clipping, and painting operators.
 module PostScript.Primitives.Graphics.State
   ( psGsave,
     psGrestore,
@@ -29,7 +30,7 @@ where
 
 import Control.Monad.State.Strict (get, gets, modify, put)
 import Data.Map.Strict qualified as Map
-import PostScript.Environment (modifyGState, pop, push)
+import PostScript.Environment (modifyGState, pop, popNum, push, toDouble)
 import PostScript.Primitives.Graphics.Render
   ( renderFillToSVG,
     renderStrokeToSVG,
@@ -43,14 +44,7 @@ import PostScript.Types
     PathSegment (..),
   )
 
--- Pop numeric value as Double
-popNum :: Interpreter Double
-popNum =
-  pop >>= \case
-    PSInteger n -> return (fromIntegral n)
-    PSReal r -> return r
-    _ -> error "typecheck: expected number"
-
+-- | Clamp a color channel to [0, 1].
 clamp01 :: Double -> Double
 clamp01 x = max 0.0 (min 1.0 x)
 
@@ -155,6 +149,7 @@ psSethsbcolor = do
   let rgb = hsbToRgb (clamp01 h) (clamp01 s) (clamp01 b)
   modifyGState (\gs -> gs {rgbColor = rgb})
 
+-- | Convert HSB (hue, saturation, brightness) to RGB, all in [0, 1].
 hsbToRgb :: Double -> Double -> Double -> (Double, Double, Double)
 hsbToRgb h s v
   | s <= 0.0 = (v, v, v)
@@ -188,11 +183,21 @@ psCurrentgray = do
   let gray = 0.3 * r + 0.59 * g + 0.11 * b
   push (PSReal gray)
 
+-- | Push a Double field from the current GraphicsState.
+pushGStateReal :: (GraphicsState -> Double) -> Interpreter ()
+pushGStateReal f = gets (f . gState) >>= push . PSReal
+
+-- | Pop a number and round it to an Int for cap/join settings.
+popIntRounded :: String -> Interpreter Int
+popIntRounded opName =
+  pop >>= \case
+    PSInteger n -> return n
+    PSReal r -> return (round r)
+    _ -> error ("typecheck: expected integer for " ++ opName)
+
 -- 'currentlinewidth': -> width (push current line width)
 psCurrentlinewidth :: Interpreter ()
-psCurrentlinewidth = do
-  w <- gets (lineWidth . gState)
-  push (PSReal w)
+psCurrentlinewidth = pushGStateReal lineWidth
 
 -- Stroke styling
 
@@ -205,21 +210,13 @@ psSetlinewidth = do
 -- 'setlinecap': int setlinecap -> 0=butt, 1=round, 2=square
 psSetlinecap :: Interpreter ()
 psSetlinecap = do
-  c <-
-    pop >>= \case
-      PSInteger n -> return n
-      PSReal r -> return (round r)
-      _ -> error "typecheck: expected integer for setlinecap"
+  c <- popIntRounded "setlinecap"
   modifyGState (\gs -> gs {lineCap = c})
 
 -- 'setlinejoin': int setlinejoin -> 0=miter, 1=round, 2=bevel
 psSetlinejoin :: Interpreter ()
 psSetlinejoin = do
-  j <-
-    pop >>= \case
-      PSInteger n -> return n
-      PSReal r -> return (round r)
-      _ -> error "typecheck: expected integer for setlinejoin"
+  j <- popIntRounded "setlinejoin"
   modifyGState (\gs -> gs {lineJoin = j})
 
 -- 'setmiterlimit': limit setmiterlimit -> set miter limit
@@ -230,9 +227,7 @@ psSetmiterlimit = do
 
 -- 'currentmiterlimit': -> limit (push current miter limit)
 psCurrentmiterlimit :: Interpreter ()
-psCurrentmiterlimit = do
-  lim <- gets (miterLimit . gState)
-  push (PSReal lim)
+psCurrentmiterlimit = pushGStateReal miterLimit
 
 -- 'setdash': array offset setdash -> set dash pattern
 psSetdash :: Interpreter ()
@@ -243,14 +238,10 @@ psSetdash = do
     PSArray aid -> do
       heap <- gets arrayHeap
       case Map.lookup aid heap of
-        Just objs -> mapM toNum objs
+        Just objs -> mapM (maybe (error "typecheck: dash pattern elements must be numbers") pure . toDouble) objs
         Nothing -> return []
     _ -> error "typecheck: expected array for setdash"
   modifyGState (\gs -> gs {dashArray = dashes, dashOffset = offset})
-  where
-    toNum (PSInteger n) = return (fromIntegral n)
-    toNum (PSReal r) = return r
-    toNum _ = error "typecheck: dash pattern elements must be numbers"
 
 -- Painting & rendering actions
 

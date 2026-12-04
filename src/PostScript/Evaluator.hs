@@ -1,14 +1,17 @@
+-- Main PostScript evaluator and built-in operator dispatch table.
 module PostScript.Evaluator
   ( evalProgram,
     evalObject,
     executeBuiltin,
-    defaultSystemDict,
     runInterpreter,
   )
 where
 
 import Control.Exception (SomeException, displayException, try)
+import Control.Monad (unless)
 import Control.Monad.State.Strict (execStateT, get)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import PostScript.Environment (lookupDict, pop, push)
 import PostScript.Lexer (parseOneToken)
 import PostScript.Primitives.Control
@@ -195,18 +198,16 @@ import PostScript.Primitives.Stack
     psType,
     psXcheck,
   )
-import PostScript.Types (Interpreter, Object (..), PSState (..), defaultSystemDict)
+import PostScript.Types (Interpreter, Object (..), PSState (..))
 
--- Execute a flat [Object] token list sequentially; stops early on 'quit' or 'exit'
+-- Execute a token list sequentially, stopping early on 'quit' or 'exit'
 evalProgram :: [Object] -> Interpreter ()
-evalProgram [] = return ()
+evalProgram [] = pure ()
 evalProgram (x : xs) = do
   s <- get
-  if executionTerminated s || loopExited s
-    then return ()
-    else do
-      evalObject x
-      evalProgram xs
+  unless (executionTerminated s || loopExited s) $ do
+    evalObject x
+    evalProgram xs
 
 -- PostScript object evaluation rules:
 -- PSOperator (from //name or bind) runs builtin directly;
@@ -224,193 +225,199 @@ evalObject (PSSymbol name) = do
     Nothing -> executeBuiltin name
 evalObject obj = push obj
 
+-- Builtin operator dispatch table
+builtinTable :: Map String (Interpreter ())
+builtinTable =
+  Map.fromList
+    [ -- Stack Primitives
+      ("pop", psPop),
+      ("dup", psDup),
+      ("exch", psExch),
+      ("index", psIndex),
+      ("roll", psRoll),
+      ("copy", psCopy),
+      ("clear", psClear),
+      ("count", psCount),
+      ("pstack", psPstack),
+      ("stack", psStack),
+      -- Container & Array Primitives
+      ("array", psArray),
+      ("string", psStringAlloc),
+      ("length", psLength),
+      ("get", psGet),
+      ("put", psPut),
+      ("forall", psForall evalProgram),
+      ("aload", psAload),
+      ("astore", psAstore),
+      ("cvx", psCvx),
+      ("cvlit", psCvlit),
+      ("cvn", psCvn),
+      ("xcheck", psXcheck),
+      ("type", psType),
+      ("cvs", psCvs),
+      ("cvrs", psCvrs),
+      ("anchorsearch", psAnchorsearch),
+      ("search", psSearch),
+      ("token", psToken),
+      ("[", psMark),
+      ("]", psEndArray),
+      ("<<", psStartDict),
+      (">>", psEndDict),
+      ("mark", psMark),
+      ("counttomark", psCountToMark),
+      ("cleartomark", psClearToMark),
+      -- Output & Session Primitives
+      ("=", psPrintEq),
+      ("==", psPrintDebug),
+      ("print", psPrint),
+      ("quit", psQuit),
+      -- Math Primitives
+      ("add", psAdd),
+      ("sub", psSub),
+      ("mul", psMul),
+      ("div", psDiv),
+      ("idiv", psIdiv),
+      ("mod", psMod),
+      ("neg", psNeg),
+      ("abs", psAbs),
+      ("ceiling", psCeiling),
+      ("floor", psFloor),
+      ("round", psRound),
+      ("truncate", psTruncate),
+      ("cvi", psCvi),
+      ("cvr", psCvr),
+      ("rand", psRand),
+      ("srand", psSrand),
+      ("rrand", psRrand),
+      ("bitshift", psBitshift),
+      ("usertime", psUsertime),
+      ("sqrt", psSqrt),
+      ("atan", psAtan),
+      ("cos", psCos),
+      ("sin", psSin),
+      ("exp", psExp),
+      ("ln", psLn),
+      ("log", psLog),
+      -- Dictionary Primitives
+      ("def", psDef),
+      ("dict", psDict),
+      ("begin", psBegin),
+      ("end", psEnd),
+      ("known", psKnown),
+      ("load", psLoad),
+      ("where", psWhere),
+      ("cleardictstack", psCleardictstack),
+      ("userdict", psUserdict),
+      ("systemdict", psSystemdict),
+      ("currentdict", psCurrentdict),
+      ("countdictstack", psCountdictstack),
+      ("dictstack", psDictstack),
+      ("maxlength", psMaxlength),
+      ("undef", psUndef),
+      ("store", psStore),
+      -- Relational & Boolean Primitives
+      ("eq", psEq),
+      ("ne", psNe),
+      ("gt", psGt),
+      ("ge", psGe),
+      ("lt", psLt),
+      ("le", psLe),
+      ("and", psAnd),
+      ("or", psOr),
+      ("not", psNot),
+      ("xor", psXor),
+      -- Control Flow Primitives (passing `evalProgram` for recursive execution)
+      ("if", psIf evalProgram),
+      ("ifelse", psIfelse evalProgram),
+      ("repeat", psRepeat evalProgram),
+      ("for", psFor evalProgram),
+      ("exec", psExec evalProgram),
+      ("loop", psLoop evalProgram),
+      ("exit", psExit),
+      ("bind", psBind),
+      -- Graphics 2D Matrix & Transformation Primitives
+      ("matrix", psMatrix),
+      ("initmatrix", psInitmatrix),
+      ("defaultmatrix", psDefaultmatrix),
+      ("identmatrix", psIdentmatrix),
+      ("currentmatrix", psCurrentmatrix),
+      ("setmatrix", psSetmatrix),
+      ("translate", psTranslate),
+      ("scale", psScale),
+      ("rotate", psRotate),
+      ("concat", psConcat),
+      ("concatmatrix", psConcatmatrix),
+      ("invertmatrix", psInvertmatrix),
+      ("transform", psTransform),
+      ("itransform", psItransform),
+      ("dtransform", psDtransform),
+      ("idtransform", psIdtransform),
+      -- Graphics Path Construction & Geometry Primitives
+      ("newpath", psNewpath),
+      ("moveto", psMoveto),
+      ("rmoveto", psRmoveto),
+      ("lineto", psLineto),
+      ("rlineto", psRlineto),
+      ("curveto", psCurveto),
+      ("rcurveto", psRcurveto),
+      ("arc", psArc),
+      ("arcn", psArcn),
+      ("arcto", psArcto),
+      ("closepath", psClosepath),
+      ("currentpoint", psCurrentpoint),
+      ("pathbbox", psPathbbox),
+      ("flattenpath", psFlattenpath),
+      ("pathforall", psPathforall evalProgram),
+      ("clippath", psClippath),
+      -- Graphics State, Color & Painting Primitives
+      ("gsave", psGsave),
+      ("grestore", psGrestore),
+      ("grestoreall", psGrestoreall),
+      ("save", psSave),
+      ("restore", psRestore),
+      ("setrgbcolor", psSetrgbcolor),
+      ("setgray", psSetgray),
+      ("setcmykcolor", psSetcmykcolor),
+      ("sethsbcolor", psSethsbcolor),
+      ("currentrgbcolor", psCurrentrgbcolor),
+      ("currentgray", psCurrentgray),
+      ("currentlinewidth", psCurrentlinewidth),
+      ("setlinewidth", psSetlinewidth),
+      ("setlinecap", psSetlinecap),
+      ("setlinejoin", psSetlinejoin),
+      ("setmiterlimit", psSetmiterlimit),
+      ("currentmiterlimit", psCurrentmiterlimit),
+      ("setdash", psSetdash),
+      ("stroke", psStroke),
+      ("fill", psFill),
+      ("eofill", psEofill),
+      ("clip", psClip),
+      ("eoclip", psEoclip),
+      ("initclip", psInitclip),
+      ("strokepath", psStrokepath),
+      ("showpage", psShowpage),
+      -- Font & Text Primitives
+      ("findfont", psFindfont),
+      ("scalefont", psScalefont),
+      ("setfont", psSetfont),
+      ("currentfont", psCurrentfont),
+      ("show", psShow),
+      ("ashow", psAshow),
+      ("widthshow", psWidthshow),
+      ("awidthshow", psAwidthshow),
+      ("kshow", psKshow evalProgram),
+      ("stringwidth", psStringwidth),
+      ("charpath", psCharpath),
+      ("makefont", psMakefont),
+      ("definefont", psDefinefont)
+    ]
+
 -- Builtin operator dispatcher
 executeBuiltin :: String -> Interpreter ()
-executeBuiltin name = case name of
-  -- Stack Primitives
-  "pop" -> psPop
-  "dup" -> psDup
-  "exch" -> psExch
-  "index" -> psIndex
-  "roll" -> psRoll
-  "copy" -> psCopy
-  "clear" -> psClear
-  "count" -> psCount
-  "pstack" -> psPstack
-  "stack" -> psStack
-  -- Container & Array Primitives
-  "array" -> psArray
-  "string" -> psStringAlloc
-  "length" -> psLength
-  "get" -> psGet
-  "put" -> psPut
-  "forall" -> psForall evalProgram
-  "aload" -> psAload
-  "astore" -> psAstore
-  "cvx" -> psCvx
-  "cvlit" -> psCvlit
-  "cvn" -> psCvn
-  "xcheck" -> psXcheck
-  "type" -> psType
-  "cvs" -> psCvs
-  "cvrs" -> psCvrs
-  "anchorsearch" -> psAnchorsearch
-  "search" -> psSearch
-  "token" -> psToken
-  "[" -> psMark
-  "]" -> psEndArray
-  "<<" -> psStartDict
-  ">>" -> psEndDict
-  "mark" -> psMark
-  "counttomark" -> psCountToMark
-  "cleartomark" -> psClearToMark
-  -- Output & Session Primitives
-  "=" -> psPrintEq
-  "==" -> psPrintDebug
-  "print" -> psPrint
-  "quit" -> psQuit
-  -- Math Primitives
-  "add" -> psAdd
-  "sub" -> psSub
-  "mul" -> psMul
-  "div" -> psDiv
-  "idiv" -> psIdiv
-  "mod" -> psMod
-  "neg" -> psNeg
-  "abs" -> psAbs
-  "ceiling" -> psCeiling
-  "floor" -> psFloor
-  "round" -> psRound
-  "truncate" -> psTruncate
-  "cvi" -> psCvi
-  "cvr" -> psCvr
-  "rand" -> psRand
-  "srand" -> psSrand
-  "rrand" -> psRrand
-  "bitshift" -> psBitshift
-  "usertime" -> psUsertime
-  "sqrt" -> psSqrt
-  "atan" -> psAtan
-  "cos" -> psCos
-  "sin" -> psSin
-  "exp" -> psExp
-  "ln" -> psLn
-  "log" -> psLog
-  -- Dictionary Primitives
-  "def" -> psDef
-  "dict" -> psDict
-  "begin" -> psBegin
-  "end" -> psEnd
-  "known" -> psKnown
-  "load" -> psLoad
-  "where" -> psWhere
-  "cleardictstack" -> psCleardictstack
-  "userdict" -> psUserdict
-  "systemdict" -> psSystemdict
-  "currentdict" -> psCurrentdict
-  "countdictstack" -> psCountdictstack
-  "dictstack" -> psDictstack
-  "maxlength" -> psMaxlength
-  "undef" -> psUndef
-  "store" -> psStore
-  -- Relational & Boolean Primitives
-  "eq" -> psEq
-  "ne" -> psNe
-  "gt" -> psGt
-  "ge" -> psGe
-  "lt" -> psLt
-  "le" -> psLe
-  "and" -> psAnd
-  "or" -> psOr
-  "not" -> psNot
-  "xor" -> psXor
-  -- Control Flow Primitives (passing `evalProgram` for recursive execution)
-  "if" -> psIf evalProgram
-  "ifelse" -> psIfelse evalProgram
-  "repeat" -> psRepeat evalProgram
-  "for" -> psFor evalProgram
-  "exec" -> psExec evalProgram
-  "loop" -> psLoop evalProgram
-  "exit" -> psExit
-  "bind" -> psBind
-  -- Graphics 2D Matrix & Transformation Primitives
-  "matrix" -> psMatrix
-  "initmatrix" -> psInitmatrix
-  "defaultmatrix" -> psDefaultmatrix
-  "identmatrix" -> psIdentmatrix
-  "currentmatrix" -> psCurrentmatrix
-  "setmatrix" -> psSetmatrix
-  "translate" -> psTranslate
-  "scale" -> psScale
-  "rotate" -> psRotate
-  "concat" -> psConcat
-  "concatmatrix" -> psConcatmatrix
-  "invertmatrix" -> psInvertmatrix
-  "transform" -> psTransform
-  "itransform" -> psItransform
-  "dtransform" -> psDtransform
-  "idtransform" -> psIdtransform
-  -- Graphics Path Construction & Geometry Primitives
-  "newpath" -> psNewpath
-  "moveto" -> psMoveto
-  "rmoveto" -> psRmoveto
-  "lineto" -> psLineto
-  "rlineto" -> psRlineto
-  "curveto" -> psCurveto
-  "rcurveto" -> psRcurveto
-  "arc" -> psArc
-  "arcn" -> psArcn
-  "arcto" -> psArcto
-  "closepath" -> psClosepath
-  "currentpoint" -> psCurrentpoint
-  "pathbbox" -> psPathbbox
-  "flattenpath" -> psFlattenpath
-  "pathforall" -> psPathforall evalProgram
-  "clippath" -> psClippath
-  -- Graphics State, Color & Painting Primitives
-  "gsave" -> psGsave
-  "grestore" -> psGrestore
-  "grestoreall" -> psGrestoreall
-  "save" -> psSave
-  "restore" -> psRestore
-  "setrgbcolor" -> psSetrgbcolor
-  "setgray" -> psSetgray
-  "setcmykcolor" -> psSetcmykcolor
-  "sethsbcolor" -> psSethsbcolor
-  "currentrgbcolor" -> psCurrentrgbcolor
-  "currentgray" -> psCurrentgray
-  "currentlinewidth" -> psCurrentlinewidth
-  "setlinewidth" -> psSetlinewidth
-  "setlinecap" -> psSetlinecap
-  "setlinejoin" -> psSetlinejoin
-  "setmiterlimit" -> psSetmiterlimit
-  "currentmiterlimit" -> psCurrentmiterlimit
-  "setdash" -> psSetdash
-  "stroke" -> psStroke
-  "fill" -> psFill
-  "eofill" -> psEofill
-  "clip" -> psClip
-  "eoclip" -> psEoclip
-  "initclip" -> psInitclip
-  "clippath" -> psClippath
-  "strokepath" -> psStrokepath
-  "showpage" -> psShowpage
-  -- Font & Text Primitives
-  "findfont" -> psFindfont
-  "scalefont" -> psScalefont
-  "setfont" -> psSetfont
-  "currentfont" -> psCurrentfont
-  "show" -> psShow
-  "ashow" -> psAshow
-  "widthshow" -> psWidthshow
-  "awidthshow" -> psAwidthshow
-  "kshow" -> psKshow evalProgram
-  "stringwidth" -> psStringwidth
-  "charpath" -> psCharpath
-  "makefont" -> psMakefont
-  "definefont" -> psDefinefont
-  -- Unknown / Undefined
-  _ -> error ("Undefined symbol: " ++ name)
+executeBuiltin name =
+  case Map.lookup name builtinTable of
+    Just action -> action
+    Nothing -> error ("Undefined symbol: " ++ name)
 
 -- 'token': string token -> post token true OR false
 psToken :: Interpreter ()
@@ -426,10 +433,6 @@ psToken = do
 
 -- Top-level runner that executes an object stream from an initial state
 runInterpreter :: [Object] -> PSState -> IO (Either String PSState)
-runInterpreter objs s0 = do
-  result <- try (execStateT (evalProgram objs) s0) :: IO (Either SomeException PSState)
-  return
-    ( case result of
-        Left ex -> Left (displayException ex)
-        Right st -> Right st
-    )
+runInterpreter objs s0 =
+  either (Left . displayException) Right
+    <$> (try (execStateT (evalProgram objs) s0) :: IO (Either SomeException PSState))

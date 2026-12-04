@@ -1,3 +1,4 @@
+-- Converts PostScript GraphicCommands into Gloss Pictures for the GUI canvas.
 module GlossRender
   ( renderCommandsToPicture,
     compilePages,
@@ -8,6 +9,7 @@ where
 
 import Data.List (isInfixOf, sort)
 import Graphics.Gloss hiding (Arc)
+import PostScript.Primitives.Graphics.Render (splitByPages)
 import PostScript.Types
   ( GraphicCommand (..),
     GraphicsState (..),
@@ -56,21 +58,10 @@ paperCanvas content =
 -- | Compiles GraphicCommands into a list of Pictures, one per page (delimited by DrawPage)
 compilePages :: [GraphicCommand] -> [Picture]
 compilePages cmds =
-  let pageCmds = splitByDrawPage cmds
+  let pageCmds = splitByPages cmds
    in if null pageCmds
         then [paperCanvas Blank]
         else map (paperCanvas . renderCommandsToPicture) pageCmds
-
--- | Partition graphic commands at DrawPage boundaries
-splitByDrawPage :: [GraphicCommand] -> [[GraphicCommand]]
-splitByDrawPage = go []
-  where
-    go curr [] = if null curr then [] else [reverse curr]
-    go curr (DrawPage : rest) =
-      let p = reverse curr
-          restPages = go [] rest
-       in if null p then restPages else p : restPages
-    go curr (c : rest) = go (c : curr) rest
 
 -- | Compiles a list of GraphicCommands into a single Gloss Picture
 renderCommandsToPicture :: [GraphicCommand] -> Picture
@@ -491,13 +482,16 @@ clipSegmentToRect minX maxX minY maxY (x1, y1) (x2, y2) = do
           (x1 + t1 * dx, y1 + t1 * dy)
         )
 
+-- | Check if a point is inside an axis-aligned rectangle.
 isInsideRect :: Float -> Float -> Float -> Float -> Point -> Bool
 isInsideRect minX maxX minY maxY (x, y) =
   x >= minX && x <= maxX && y >= minY && y <= maxY
 
+-- | Check if a point lies within the US Letter page bounds.
 isInsidePage :: Point -> Bool
 isInsidePage = isInsideRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH
 
+-- | Clip a line segment to the US Letter page bounds.
 clipSegmentToPage :: Point -> Point -> Maybe (Point, Point)
 clipSegmentToPage = clipSegmentToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH
 

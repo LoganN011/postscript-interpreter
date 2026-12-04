@@ -1,15 +1,17 @@
+-- Stack, dictionary heap, array heap, and loop helpers for the interpreter.
 module PostScript.Environment
   ( push,
     pop,
     peek,
     popTwo,
+    toDouble,
+    popNum,
     lookupDict,
     defineSymbol,
     pushDict,
     popDict,
     newArray,
     newDict,
-    getGState,
     modifyGState,
     toCode,
     runLoopStep,
@@ -21,6 +23,8 @@ where
 import Control.Monad.State.Strict (get, gets, modify, state)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import PostScript.Types
 
 -- Push an Object onto the top of operandStack (LIFO)
@@ -44,6 +48,20 @@ popTwo :: Interpreter (Object, Object)
 popTwo = state $ \s -> case operandStack s of
   (x : y : xs) -> ((x, y), s {operandStack = xs})
   _ -> error "stack empty on popTwo"
+
+-- Extract numeric value as Double
+toDouble :: Object -> Maybe Double
+toDouble (PSInteger n) = Just (fromIntegral n)
+toDouble (PSReal r) = Just r
+toDouble _ = Nothing
+
+-- Pop a numeric value from operandStack as Double
+popNum :: Interpreter Double
+popNum =
+  pop >>= \case
+    PSInteger n -> pure (fromIntegral n)
+    PSReal r -> pure r
+    other -> error ("typecheck: expected number, got " ++ show other)
 
 -- Dynamic scoping: search dictStack top-to-bottom for a key
 lookupDict :: String -> Interpreter (Maybe Object)
@@ -87,10 +105,6 @@ newDict d = do
   modify (\s -> s {dictHeap = Map.insert did d (dictHeap s), nextId = did + 1})
   return (PSDict did)
 
--- Get the active GraphicsState
-getGState :: Interpreter GraphicsState
-getGState = gets gState
-
 -- Change the active GraphicsState
 modifyGState :: (GraphicsState -> GraphicsState) -> Interpreter ()
 modifyGState f = modify (\s -> s {gState = f (gState s)})
@@ -121,11 +135,11 @@ loopWhile (action : rest) = do
     then return ()
     else runLoopStep action (loopWhile rest)
 
--- Check whether a symbol name is a recognized built-in operator
-isBuiltin :: String -> Bool
-isBuiltin s =
-  s
-    `elem` words
+-- Built-in operator name set for O(log n) lookup
+builtinSet :: Set String
+builtinSet =
+  Set.fromList $
+    words
       "pop dup exch index roll copy clear count pstack stack array length get put forall aload astore [ ] << >> mark counttomark cleartomark = == print quit \
       \add sub mul div idiv mod neg abs ceiling floor round truncate sqrt atan cos sin exp ln log cvi cvr rand srand rrand bitshift usertime \
       \def dict begin end known load where cleardictstack userdict systemdict currentdict countdictstack dictstack maxlength undef store eq ne gt ge lt le and or not xor if ifelse repeat for exec loop exit bind cvx cvlit cvn xcheck type string cvs cvrs anchorsearch search token \
@@ -133,3 +147,7 @@ isBuiltin s =
       \newpath moveto rmoveto lineto rlineto curveto rcurveto arc arcn arcto closepath currentpoint pathbbox flattenpath pathforall clippath strokepath \
       \findfont scalefont setfont currentfont show ashow widthshow awidthshow kshow stringwidth charpath makefont definefont \
       \gsave grestore grestoreall save restore setrgbcolor setgray setcmykcolor sethsbcolor currentrgbcolor currentgray currentlinewidth currentmiterlimit setlinewidth setlinecap setlinejoin setmiterlimit setdash stroke fill eofill clip eoclip initclip showpage"
+
+-- Check whether a symbol name is a recognized built-in operator
+isBuiltin :: String -> Bool
+isBuiltin s = Set.member s builtinSet

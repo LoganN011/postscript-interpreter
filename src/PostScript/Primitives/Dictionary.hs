@@ -1,3 +1,4 @@
+-- PostScript dictionary stack and dictionary heap operators.
 module PostScript.Primitives.Dictionary
   ( psDef,
     psDict,

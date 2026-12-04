@@ -1,3 +1,4 @@
+-- CLI entry point: runs a PostScript file and writes its rendered SVG pages.
 module Main (main) where
 
 import Control.Monad (forM_)
@@ -28,6 +29,7 @@ main = do
       putStrLn "Usage: postscript-interpreter <file.ps> [-o <out_path_or_dir>] [--page <n>]"
       exitFailure
 
+-- | Parse CLI arguments into (inputFile, outputTarget, optionalPageNumber).
 parseArgs :: [String] -> Maybe (FilePath, Maybe FilePath, Maybe Int)
 parseArgs = go Nothing Nothing Nothing
   where
@@ -46,6 +48,7 @@ parseArgs = go Nothing Nothing Nothing
       go mPath (Just arg) mPage rest
     go _ _ _ _ = Nothing
 
+-- | Execute the PostScript file and write or print the requested SVG page(s).
 run :: FilePath -> Maybe FilePath -> Maybe Int -> IO ()
 run path mOut mPage = do
   content <- readFile path
@@ -75,6 +78,7 @@ run path mOut mPage = do
             Just outTarget ->
               writePages outTarget (takeBaseName path) pages
 
+-- | Write rendered SVG pages either to a single file or to numbered files in a directory.
 writePages :: FilePath -> String -> [String] -> IO ()
 writePages _ _ [] = pure ()
 writePages target baseName [singlePage] = do

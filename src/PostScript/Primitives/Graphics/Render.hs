@@ -1,3 +1,4 @@
+-- Converts PostScript GraphicCommands and paths into SVG markup.
 module PostScript.Primitives.Graphics.Render
   ( renderPathToSVG,
     renderStrokeToSVG,
@@ -10,7 +11,7 @@ module PostScript.Primitives.Graphics.Render
   )
 where
 
-import Data.List (foldl', isInfixOf)
+import Data.List (intercalate, isInfixOf)
 import PostScript.Types (GraphicCommand (..), GraphicsState (..), PathSegment (..))
 
 -- Format number cleanly without unnecessary trailing decimals
@@ -55,9 +56,7 @@ fmtRGB (r, g, b) =
 
 -- Comma separated list of strings
 joinComma :: [String] -> String
-joinComma [] = ""
-joinComma [x] = x
-joinComma (x : xs) = x ++ "," ++ joinComma xs
+joinComma = intercalate ","
 
 -- Deterministic hash for SVG clipPath IDs
 hashString :: String -> Int

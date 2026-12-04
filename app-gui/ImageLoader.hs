@@ -1,3 +1,4 @@
+-- Loads reference images (JPG/PNG) into Gloss Pictures, downsampling large scans.
 module ImageLoader
   ( loadReferencePicture,
     missingImagePlaceholder,
@@ -18,9 +19,8 @@ import Data.Vector.Storable qualified as V
 import Data.Vector.Storable.Mutable qualified as VM
 import Graphics.Gloss
 
--- | Loads an image file (.jpg, .png, .bmp) and converts it into a scaled Gloss Picture fitting target dimensions.
--- High-resolution scans (e.g. 300 DPI 2550x3300) are smoothly downsampled using area-averaging
--- before uploading to OpenGL to avoid GL_NEAREST point-sampling artifacts.
+-- | Load an image and scale it to fit target dimensions.
+-- High-res scans are box-downsampled before uploading to OpenGL so GL_NEAREST doesn't drop thin lines.
 loadReferencePicture :: FilePath -> (Float, Float) -> IO (Maybe Picture)
 loadReferencePicture path (targetW, targetH) = do
   res <- readImage path
@@ -48,9 +48,7 @@ loadReferencePicture path (targetW, targetH) = do
               pic = bitmapOfBMP bmp
           pure (Just (Scale s s pic))
 
--- | Fast integer-ratio box / area-averaging downsampler for RGBA8 Storable Vectors.
--- Averages every KxK block of pixels so fine pen strokes and line art are preserved as anti-aliased gray
--- rather than skipped/dropped by point sampling.
+-- | Area-averaging KxK downsampler for RGBA8 images
 downsampleKxRGBA8 :: Int -> Image PixelRGBA8 -> Image PixelRGBA8
 downsampleKxRGBA8 k (Image srcW srcH vec)
   | k <= 1 = Image srcW srcH vec

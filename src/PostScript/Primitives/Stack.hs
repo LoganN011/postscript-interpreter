@@ -1,3 +1,4 @@
+-- Stack, array, string, mark, type, and output PostScript operators.
 module PostScript.Primitives.Stack
   ( psPop,
     psDup,
@@ -48,18 +49,21 @@ import PostScript.Environment (isBuiltin, loopWhile, newArray, newDict, peek, po
 import PostScript.Primitives.Dictionary (toKey)
 import PostScript.Types
 
--- Stack manipulation
+-- | Discard the top item on the stack.
 psPop :: Interpreter ()
 psPop = () <$ pop
 
+-- | Duplicate the top item on the stack.
 psDup :: Interpreter ()
 psDup = peek >>= push
 
+-- | Swap the top two items on the stack.
 psExch :: Interpreter ()
 psExch = modify $ \s -> case operandStack s of
   (a : b : rest) -> s {operandStack = b : a : rest}
   _ -> error "stack underflow on exch"
 
+-- | Copy the n-th stack item (0-indexed from top) onto the top.
 psIndex :: Interpreter ()
 psIndex =
   pop >>= \case
@@ -69,6 +73,7 @@ psIndex =
             if length st > n then push (st !! n) else error "index out of bounds"
     _ -> error "index requires non-negative int"
 
+-- | Rotate the top n stack items by j positions.
 psRoll :: Interpreter ()
 psRoll =
   popTwo >>= \case
@@ -80,12 +85,15 @@ psRoll =
     (PSInteger _, PSInteger _) -> return ()
     _ -> error "roll requires ints"
 
+-- | Empty the operand stack.
 psClear :: Interpreter ()
 psClear = modify (\s -> s {operandStack = []})
 
+-- | Push the current operand stack depth.
 psCount :: Interpreter ()
 psCount = gets (length . operandStack) >>= push . PSInteger
 
+-- | Signal the evaluator to stop execution.
 psQuit :: Interpreter ()
 psQuit = modify (\s -> s {executionTerminated = True})
 
@@ -96,13 +104,8 @@ psCopy =
     PSInteger n -> modify (\s -> s {operandStack = take n (operandStack s) ++ operandStack s})
     PSArray dst ->
       pop >>= \case
-        PSArray src -> do
-          xs <- gets (Map.findWithDefault [] src . arrayHeap)
-          modify (\s -> s {arrayHeap = Map.adjust (\d -> xs ++ drop (length xs) d) dst (arrayHeap s)})
-          push (PSArray dst)
-        PSBlock xs -> do
-          modify (\s -> s {arrayHeap = Map.adjust (\d -> xs ++ drop (length xs) d) dst (arrayHeap s)})
-          push (PSArray dst)
+        PSArray src -> gets (Map.findWithDefault [] src . arrayHeap) >>= copyElems dst
+        PSBlock xs -> copyElems dst xs
         _ -> error "copy type mismatch"
     PSDict dst ->
       pop >>= \case
@@ -112,14 +115,19 @@ psCopy =
           push (PSDict dst)
         _ -> error "copy type mismatch"
     _ -> error "copy requires int, array, or dict"
+  where
+    copyElems dst xs = do
+      modify (\s -> s {arrayHeap = Map.adjust (\d -> xs ++ drop (length xs) d) dst (arrayHeap s)})
+      push (PSArray dst)
 
--- Container primitives
+-- | Allocate an array of n null elements.
 psArray :: Interpreter ()
 psArray =
   pop >>= \case
     PSInteger n | n >= 0 -> newArray (replicate n PSNull) >>= push
     _ -> error "array size must be non-negative int"
 
+-- | Return the length of an array, dict, string, or block.
 psLength :: Interpreter ()
 psLength =
   pop >>= \case
@@ -129,6 +137,13 @@ psLength =
     PSBlock objs -> push (PSInteger (length objs))
     _ -> error "length requires array, dict, or string"
 
+-- | Index into a list with bounds checking.
+indexChecked :: String -> [a] -> Int -> a
+indexChecked errMsg xs i
+  | i >= 0 && i < length xs = xs !! i
+  | otherwise = error errMsg
+
+-- | Read an element from an array, dict, string, or block.
 psGet :: Interpreter ()
 psGet = do
   k <- pop
@@ -136,16 +151,17 @@ psGet = do
   case (c, k) of
     (PSArray aid, PSInteger i) -> do
       xs <- gets (Map.findWithDefault [] aid . arrayHeap)
-      if i >= 0 && i < length xs then push (xs !! i) else error "array index out of bounds"
+      push (indexChecked "array index out of bounds" xs i)
     (PSDict did, _) -> do
       d <- gets (Map.findWithDefault Map.empty did . dictHeap)
       maybe (error ("key not found: " ++ toKey k)) push (Map.lookup (toKey k) d)
     (PSString s, PSInteger i) ->
-      if i >= 0 && i < length s then push (PSInteger (fromEnum (s !! i))) else error "string index out of bounds"
+      push (PSInteger (fromEnum (indexChecked "string index out of bounds" s i)))
     (PSBlock xs, PSInteger i) ->
-      if i >= 0 && i < length xs then push (xs !! i) else error "block index out of bounds"
+      push (indexChecked "block index out of bounds" xs i)
     _ -> error "invalid arguments to get"
 
+-- | Write a value into an array, dict, or string.
 psPut :: Interpreter ()
 psPut = do
   val <- pop
@@ -158,13 +174,14 @@ psPut = do
       modify (\s -> s {dictHeap = Map.adjust (Map.insert (toKey k) val) did (dictHeap s)})
     (PSString s, PSInteger i) -> do
       valByte <- case val of
-        PSInteger n -> return (toEnum (fromIntegral n `mod` 256) :: Char)
+        PSInteger n -> pure (toEnum (n `mod` 256))
         _ -> error "string put requires integer byte value"
       if i >= 0 && i < length s
         then mutateStringInState c (take i s ++ [valByte] ++ drop (i + 1) s)
         else error "string put index out of bounds"
     _ -> error "invalid arguments to put"
 
+-- | Iterate a procedure over each element of an array or key/value pair of a dict.
 psForall :: ([Object] -> Interpreter ()) -> Interpreter ()
 psForall eval = do
   code <- toCode <$> pop
@@ -221,13 +238,17 @@ psCvx =
 psMark :: Interpreter ()
 psMark = push PSMark
 
+-- Split operand stack at top PSMark, returning (itemsAboveReversed, stackBelowMark)
+splitAtMark :: String -> [Object] -> ([Object], [Object])
+splitAtMark errMsg st = case break (== PSMark) st of
+  (items, PSMark : remaining) -> (items, remaining)
+  _ -> error errMsg
+
 -- 'counttomark': mark ... counttomark -> mark ... int (items above top mark)
 psCountToMark :: Interpreter ()
 psCountToMark = do
-  st <- gets operandStack
-  case break (== PSMark) st of
-    (items, PSMark : _) -> push (PSInteger (length items))
-    _ -> error "unmatched mark on counttomark"
+  (items, _) <- gets (splitAtMark "unmatched mark on counttomark" . operandStack)
+  push (PSInteger (length items))
 
 -- 'cleartomark': mark ... cleartomark -> - (pops items down through top mark)
 psClearToMark :: Interpreter ()
@@ -255,43 +276,43 @@ psEndDict = do
 -- Pop items down to top PSMark and return them in original push order
 popToMark :: Interpreter [Object]
 popToMark = do
-  st <- gets operandStack
-  let (items, rest) = break (== PSMark) st
-  case rest of
-    (PSMark : remaining) -> modify (\s -> s {operandStack = remaining}) >> return (reverse items)
-    _ -> error "unmatched mark"
+  (items, remaining) <- gets (splitAtMark "unmatched mark" . operandStack)
+  modify (\s -> s {operandStack = remaining})
+  return (reverse items)
 
 -- Emit string via PSState's printAction (stdout by default, IORef in tests)
 outputStr :: String -> Interpreter ()
 outputStr str = gets printAction >>= \act -> liftIO (act str)
 
--- 'pstack': prints entire stack non-destructively using '==' (PostScript syntax)
-psPstack :: Interpreter ()
-psPstack = do
+-- | Print all items on the stack without popping them.
+printStackWith :: Bool -> Interpreter ()
+printStackWith psSyntax = do
   st <- gets operandStack
   h <- gets arrayHeap
-  mapM_ (\o -> outputStr (formatObject h True o ++ "\n")) st
+  mapM_ (\o -> outputStr (formatObject h psSyntax o ++ "\n")) st
+
+-- | Pop and print the top stack item.
+printTopWith :: Bool -> Interpreter ()
+printTopWith psSyntax = do
+  o <- pop
+  h <- gets arrayHeap
+  outputStr (formatObject h psSyntax o ++ "\n")
+
+-- 'pstack': prints entire stack non-destructively using '==' (PostScript syntax)
+psPstack :: Interpreter ()
+psPstack = printStackWith True
 
 -- 'stack': prints entire stack non-destructively using '=' (human-readable)
 psStack :: Interpreter ()
-psStack = do
-  st <- gets operandStack
-  h <- gets arrayHeap
-  mapM_ (\o -> outputStr (formatObject h False o ++ "\n")) st
+psStack = printStackWith False
 
 -- '=': any = -> - (pops top item and prints human-readable form)
 psPrintEq :: Interpreter ()
-psPrintEq = do
-  o <- pop
-  h <- gets arrayHeap
-  outputStr (formatObject h False o ++ "\n")
+psPrintEq = printTopWith False
 
 -- '==': any == -> - (pops top item and prints PostScript syntax form)
 psPrintDebug :: Interpreter ()
-psPrintDebug = do
-  o <- pop
-  h <- gets arrayHeap
-  outputStr (formatObject h True o ++ "\n")
+psPrintDebug = printTopWith True
 
 -- 'print': str print -> - (pops string and writes raw characters without newline)
 psPrint :: Interpreter ()
@@ -300,6 +321,7 @@ psPrint =
     PSString s -> outputStr s
     o -> gets arrayHeap >>= \h -> outputStr (formatObject h False o)
 
+-- | Format a PostScript object for '=' (human-readable) or '==' (PostScript syntax).
 formatObject :: Map Int [Object] -> Bool -> Object -> String
 formatObject _ False (PSString s) = s
 formatObject _ False (PSName s) = s
@@ -324,6 +346,7 @@ formatObject heap True obj = case obj of
   PSBlock objs -> "{" ++ unwords (map (formatObject heap True) objs) ++ "}"
   PSArray aid -> "[" ++ unwords (map (formatObject heap True) (Map.findWithDefault [] aid heap)) ++ "]"
 
+-- | Escape parentheses, backslashes, and null bytes for PostScript string literals.
 escapeString :: String -> String
 escapeString [] = []
 escapeString ('\0' : cs) = "\\000" ++ escapeString cs
@@ -398,6 +421,7 @@ showInRadix radix num
         go 0 = ""
         go x = (digits !! (x `mod` radix)) : go (x `div` radix)
 
+-- | Format a number into a string in the given radix (2..36).
 psCvrs :: Interpreter ()
 psCvrs = do
   strObj <- pop

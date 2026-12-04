@@ -1,3 +1,4 @@
+-- Shared data types for the side-by-side PostScript GUI viewer.
 module Types where
 
 import Control.Concurrent (ThreadId)

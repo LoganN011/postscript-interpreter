@@ -1,3 +1,4 @@
+-- Megaparsec-based lexer/parser turning PostScript source text into Object tokens.
 module PostScript.Lexer
   ( parsePostScript,
     parseOneToken,
@@ -107,6 +108,7 @@ pString = lexeme $ do
   str <- pStringContent
   return (PSString str)
 
+-- Parse content inside (...) handling nested parentheses and backslash escapes.
 pStringContent :: Parser String
 pStringContent = concat <$> manyTill pChunk (char ')')
   where

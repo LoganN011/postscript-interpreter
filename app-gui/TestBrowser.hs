@@ -1,3 +1,4 @@
+-- Finds PostScript test files on disk, pairs them with reference images, and runs them.
 module TestBrowser
   ( discoverTestCases,
     loadTestExecution,
@@ -53,8 +54,9 @@ discoverTestCases mTarget = case mTarget of
     let uniqueCases = nubBy (\a b -> testName a == testName b) results
     pure (sortOn testName uniqueCases)
 
+-- | Check if a file has a .ps or .eps extension.
 isPostScriptFile :: FilePath -> Bool
-isPostScriptFile f = map toLower (takeExtension f) == ".ps"
+isPostScriptFile f = map toLower (takeExtension f) `elem` [".ps", ".eps"]
 
 -- | Scan a directory (non-recursive) for .ps files
 scanDirectory :: FilePath -> IO [TestCase]
@@ -92,12 +94,10 @@ makeTestCase psPath = do
 findPageImages :: FilePath -> IO [FilePath]
 findPageImages psPath = do
   let baseWithoutExt = dropExtension psPath
-  -- 1. Check for multi-page images: <base>_1.jpg, <base>_2.jpg, <base>-1.jpg, etc.
   numbered <- findNumberedImages baseWithoutExt 1
   if not (null numbered)
     then pure numbered
     else do
-      -- 2. Check for single base image: <base>.jpg, <base>.png
       mSingle <- findFirstExisting [baseWithoutExt ++ ext | ext <- imageExtensions]
       pure (maybe [] (: []) mSingle)
 
@@ -117,6 +117,7 @@ findNumberedImages base pageNum
           -- Stop at first missing page if pageNum > 1
           pure []
 
+-- | Return the first file path in the list that exists on disk.
 findFirstExisting :: [FilePath] -> IO (Maybe FilePath)
 findFirstExisting [] = pure Nothing
 findFirstExisting (candidate : rest) = do

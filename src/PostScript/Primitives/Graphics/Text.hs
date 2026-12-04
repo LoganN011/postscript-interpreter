@@ -1,3 +1,4 @@
+-- PostScript font dictionary and text rendering operators.
 module PostScript.Primitives.Graphics.Text
   ( psFindfont,
     psScalefont,
@@ -17,38 +18,50 @@ where
 
 import Control.Monad (when)
 import Control.Monad.State.Strict (gets, modify)
-import Data.List (foldl')
 import Data.Map.Strict qualified as Map
-import PostScript.Environment (defineSymbol, lookupDict, modifyGState, newDict, pop, push)
+import PostScript.Environment (defineSymbol, lookupDict, modifyGState, newDict, pop, popNum, push)
+import PostScript.Primitives.Dictionary (popKey)
 import PostScript.Primitives.Graphics.Render (renderTextToSVG)
 import PostScript.Primitives.Graphics.Transform (invertMatrix, transformPoint)
 import PostScript.Types
 
--- Pop string-like object as Haskell String
-popStr :: Interpreter String
-popStr = do
-  obj <- pop
-  case obj of
-    PSString s -> return s
-    PSName s -> return s
-    PSSymbol s -> return s
-    PSInteger n -> return (show n)
-    PSReal r -> return (show r)
-    _ -> error "typecheck: expected string or name"
+-- | Create a scaled copy of a font dictionary
+scaleFontDict :: Int -> Double -> Interpreter ()
+scaleFontDict did factor = do
+  heap <- gets dictHeap
+  let d = Map.findWithDefault Map.empty did heap
+      fName = Map.findWithDefault (PSName "Helvetica") "FontName" d
+      oldScale = case Map.lookup "Scale" d of
+        Just (PSReal s) -> s
+        Just (PSInteger n) -> fromIntegral n
+        _ -> 1.0
+  newDict (Map.insert "Scale" (PSReal (factor * oldScale)) (Map.insert "FontName" fName d)) >>= push
 
--- Pop numeric value as Double
-popNum :: Interpreter Double
-popNum = do
-  obj <- pop
-  case obj of
-    PSInteger n -> return (fromIntegral n)
-    PSReal r -> return r
-    _ -> error "typecheck: expected number"
+-- | Convert device-space point to user coordinates using inverse CTM
+toUserPoint :: GraphicsState -> (Double, Double) -> (Double, Double)
+toUserPoint gs ptD = case invertMatrix (ctm gs) of
+  Just inv -> transformPoint inv ptD
+  Nothing -> ptD
+
+-- | Emit text rendering command and advance currentPoint in user space
+emitTextAndAdvance :: GraphicsState -> (Double, Double) -> String -> Double -> Double -> Interpreter ()
+emitTextAndAdvance gs ptD txt extraX extraY = do
+  let svgElem = renderTextToSVG gs ptD txt
+      cmd = DrawText gs ptD txt
+  modify $ \s ->
+    s
+      { canvasElements = svgElem : canvasElements s,
+        graphicCommands = cmd : graphicCommands s
+      }
+  let (xu, yu) = toUserPoint gs ptD
+      advanceWidth = fromIntegral (length txt) * fontSize gs * 0.55
+      newPt = transformPoint (ctm gs) (xu + advanceWidth + extraX, yu + extraY)
+  modifyGState (\s' -> s' {currentPoint = Just newPt})
 
 -- 'findfont': name findfont -> font
 psFindfont :: Interpreter ()
 psFindfont = do
-  name <- popStr
+  name <- popKey
   mFound <- lookupDict name
   case mFound of
     Just fontObj@(PSDict _) -> push fontObj
@@ -60,17 +73,8 @@ psFindfont = do
 psScalefont :: Interpreter ()
 psScalefont = do
   scale <- popNum
-  fontObj <- pop
-  case fontObj of
-    PSDict did -> do
-      heap <- gets dictHeap
-      let d = Map.findWithDefault Map.empty did heap
-          fName = Map.findWithDefault (PSName "Helvetica") "FontName" d
-          oldScale = case Map.lookup "Scale" d of
-            Just (PSReal s) -> s
-            Just (PSInteger n) -> fromIntegral n
-            _ -> 1.0
-      newDict (Map.insert "Scale" (PSReal (scale * oldScale)) (Map.insert "FontName" fName d)) >>= push
+  pop >>= \case
+    PSDict did -> scaleFontDict did scale
     _ -> error "typecheck: scalefont expected font dictionary and number"
 
 -- 'setfont': font setfont -> set active font in GraphicsState
@@ -102,32 +106,16 @@ psCurrentfont = do
 -- 'show': string show -> render string at currentPoint transformed by CTM
 psShow :: Interpreter ()
 psShow = do
-  txt <- popStr
+  txt <- popKey
   gs <- gets gState
   case currentPoint gs of
     Nothing -> error "nocurrentpoint: show requires an active current point"
-    Just ptD -> do
-      let svgElem = renderTextToSVG gs ptD txt
-          cmd = DrawText gs ptD txt
-      modify $ \s ->
-        s
-          { canvasElements = svgElem : canvasElements s,
-            graphicCommands = cmd : graphicCommands s
-          }
-      -- Advance current point in user coordinates, then project back to device coordinates
-      let m = ctm gs
-          mInv = invertMatrix m
-          (xu, yu) = case mInv of
-            Just inv -> transformPoint inv ptD
-            Nothing -> ptD
-          advanceWidth = fromIntegral (length txt) * fontSize gs * 0.55
-          newPt = transformPoint m (xu + advanceWidth, yu)
-      modifyGState (\s' -> s' {currentPoint = Just newPt})
+    Just ptD -> emitTextAndAdvance gs ptD txt 0.0 0.0
 
 -- 'stringwidth': string stringwidth -> wx wy
 psStringwidth :: Interpreter ()
 psStringwidth = do
-  txt <- popStr
+  txt <- popKey
   sz <- gets (fontSize . gState)
   let w = fromIntegral (length txt) * sz * 0.55
   push (PSReal w) >> push (PSReal 0.0)
@@ -144,28 +132,19 @@ showWithExtraSpacing getExtra txt = do
       gs <- gets gState
       case currentPoint gs of
         Nothing -> return ()
-        Just ptD -> do
-          let svgElem = renderTextToSVG gs ptD [c]
-              cmd = DrawText gs ptD [c]
-          modify $ \s ->
-            s
-              { canvasElements = svgElem : canvasElements s,
-                graphicCommands = cmd : graphicCommands s
-              }
-          let m = ctm gs
-              mInv = invertMatrix m
-              (xu, yu) = case mInv of
-                Just inv -> transformPoint inv ptD
-                Nothing -> ptD
-              charWidth = fontSize gs * 0.55
-              (extraX, extraY) = getExtra c
-              newPt = transformPoint m (xu + charWidth + extraX, yu + extraY)
-          modifyGState (\s' -> s' {currentPoint = Just newPt})
+        Just ptD -> uncurry (emitTextAndAdvance gs ptD [c]) (getExtra c)
+
+-- | Pop an optional integer character code (defaulting to space = 32).
+popCharTargetCode :: Interpreter Int
+popCharTargetCode =
+  pop >>= \case
+    PSInteger n -> pure (fromIntegral n)
+    _ -> pure 32
 
 -- 'ashow': ax ay string ashow -> -
 psAshow :: Interpreter ()
 psAshow = do
-  txt <- popStr
+  txt <- popKey
   ay <- popNum
   ax <- popNum
   showWithExtraSpacing (\_ -> (ax, ay)) txt
@@ -173,27 +152,21 @@ psAshow = do
 -- 'widthshow': cx cy char string widthshow -> -
 psWidthshow :: Interpreter ()
 psWidthshow = do
-  txt <- popStr
-  cObj <- pop
+  txt <- popKey
+  targetCode <- popCharTargetCode
   cy <- popNum
   cx <- popNum
-  let targetCode = case cObj of
-        PSInteger n -> fromIntegral n
-        _ -> 32
   showWithExtraSpacing (\c -> if fromEnum c == targetCode then (cx, cy) else (0.0, 0.0)) txt
 
 -- 'awidthshow': cx cy char ax ay string awidthshow -> -
 psAwidthshow :: Interpreter ()
 psAwidthshow = do
-  txt <- popStr
+  txt <- popKey
   ay <- popNum
   ax <- popNum
-  cObj <- pop
+  targetCode <- popCharTargetCode
   cy <- popNum
   cx <- popNum
-  let targetCode = case cObj of
-        PSInteger n -> fromIntegral n
-        _ -> 32
   showWithExtraSpacing
     ( \c ->
         let (cx', cy') = if fromEnum c == targetCode then (cx, cy) else (0.0, 0.0)
@@ -204,7 +177,7 @@ psAwidthshow = do
 -- 'kshow': proc string kshow -> -
 psKshow :: ([Object] -> Interpreter ()) -> Interpreter ()
 psKshow evalProg = do
-  txt <- popStr
+  txt <- popKey
   procObj <- pop
   let len = length txt
       execProc = case procObj of
@@ -346,16 +319,13 @@ glyphOutlines _ =
 psCharpath :: Interpreter ()
 psCharpath = do
   _isStroke <- pop
-  txt <- popStr
+  txt <- popKey
   gs <- gets gState
   case currentPoint gs of
     Nothing -> error "nocurrentpoint: charpath requires an active current point"
     Just ptD -> do
       let m = ctm gs
-          mInv = invertMatrix m
-          (xu, yu) = case mInv of
-            Just inv -> transformPoint inv ptD
-            Nothing -> ptD
+          (xu, yu) = toUserPoint gs ptD
           sz = fontSize gs
           (finalXu, allSegsRev) = foldl' appendChar (xu, []) txt
           appendChar (curX, accSegs) c =
@@ -386,17 +356,9 @@ psMakefont = do
   case (fontObj, mObj) of
     (PSDict did, PSArray aid) -> do
       arrHeap <- gets arrayHeap
-      heap <- gets dictHeap
       case Map.lookup aid arrHeap of
-        Just [PSReal a, PSReal b, PSReal c, PSReal d, _, _] -> do
-          let detScale = sqrt (abs (a * d - b * c))
-              oldDict = Map.findWithDefault Map.empty did heap
-              fName = Map.findWithDefault (PSName "Helvetica") "FontName" oldDict
-              oldScale = case Map.lookup "Scale" oldDict of
-                Just (PSReal s) -> s
-                Just (PSInteger n) -> fromIntegral n
-                _ -> 1.0
-          newDict (Map.insert "Scale" (PSReal (detScale * oldScale)) (Map.insert "FontName" fName oldDict)) >>= push
+        Just [PSReal a, PSReal b, PSReal c, PSReal d, _, _] ->
+          scaleFontDict did (sqrt (abs (a * d - b * c)))
         _ -> push fontObj
     _ -> error "typecheck: makefont expected font and matrix"
 
@@ -404,6 +366,6 @@ psMakefont = do
 psDefinefont :: Interpreter ()
 psDefinefont = do
   fontObj <- pop
-  name <- popStr
+  name <- popKey
   defineSymbol name fontObj
   push fontObj

@@ -1,7 +1,11 @@
+-- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
 module PostScript
-  ( module PostScript.Types,
-    module PostScript.Lexer,
-    module PostScript.Evaluator,
+  ( -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
+module PostScript.Types,
+    -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
+module PostScript.Lexer,
+    -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
+module PostScript.Evaluator,
     executeScript,
   )
 where

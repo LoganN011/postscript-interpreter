@@ -1,8 +1,9 @@
+-- Interactive Gloss GUI for comparing reference images side-by-side with interpreted PostScript.
 module Main (main) where
 
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, tryTakeMVar)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import GlossRender
   ( compilePages,
     pageDimensions,
@@ -48,9 +49,7 @@ labelAt x y col sc txt = Translate x y $ Color col $ Scale sc sc $ Text txt
 main :: IO ()
 main = do
   args <- getArgs
-  let targetArg = case args of
-        (p : _) -> Just p
-        [] -> Nothing
+  let targetArg = listToMaybe args
 
   putStrLn "Scanning for PostScript test files..."
   cases <- discoverTestCases targetArg
@@ -94,13 +93,10 @@ initViewerState (firstCase : rest) = do
   startBackgroundJob st0 0
 initViewerState [] = error "initViewerState: empty test list"
 
--- | Asynchronously launches direct PostScript evaluation in a background worker thread
+-- | Start evaluating a test case in a background thread
 startBackgroundJob :: ViewerState -> Int -> IO ViewerState
 startBackgroundJob st rawIdx = do
-  -- 0. Terminate previous background worker if still computing
   mapM_ killThread (activeWorkerTid st)
-
-  -- 1. Drain any stale message from MVar
   _ <- tryTakeMVar (asyncMVar st)
 
   let total = length (testCases st)
@@ -111,13 +107,10 @@ startBackgroundJob st rawIdx = do
       (pW, pH) = pageDimensions
       loadingMsg = "Interpreting " ++ name ++ "..."
 
-  -- 2. Load the reference images for all pages on the UI thread (< 5ms)
-  refPics <- do
-    pics <- mapM (\p -> loadReferencePicture p (pW - 20, pH - 20)) (refImagePaths tc)
-    let processed = [paperCanvas (fromMaybe (missingImagePlaceholder name) mPic) | mPic <- pics]
-    pure (if null processed then [paperCanvas (missingImagePlaceholder name)] else processed)
+  pics <- mapM (\p -> loadReferencePicture p (pW - 20, pH - 20)) (refImagePaths tc)
+  let processed = [paperCanvas (fromMaybe (missingImagePlaceholder name) mPic) | mPic <- pics]
+      refPics = if null processed then [paperCanvas (missingImagePlaceholder name)] else processed
 
-  -- 3. Spawn background worker for direct interpretation
   let mvar = asyncMVar st
       psPath = psFilePath tc
   workerTid <- forkIO $ do
@@ -339,17 +332,20 @@ errorPlaceholder name err =
       labelAt (-120) (-40) (greyN 0.5) 0.09 ("(" ++ name ++ ")")
     ]
 
--- Helper accessors
+-- | Current active TestCase.
 currentCase :: ViewerState -> TestCase
 currentCase st = testCases st !! activeIndex st
 
+-- | Name of the active test case.
 currentTestName :: ViewerState -> String
 currentTestName st = testName (currentCase st)
 
+-- | Format "(Page N)" when a document has multiple pages.
 formatPageSuffix :: Int -> Int -> String
 formatPageSuffix idx count =
   if count > 1 then " (Page " ++ show (idx + 1) ++ ")" else ""
 
+-- | Label for the left reference image panel.
 currentImageLabel :: ViewerState -> String
 currentImageLabel st = case refImagePaths (currentCase st) of
   [] -> "None"
@@ -358,6 +354,7 @@ currentImageLabel st = case refImagePaths (currentCase st) of
         p = if idx < length paths then paths !! idx else firstP
      in takeFileName p ++ formatPageSuffix idx (length paths)
 
+-- | Label for the right interpreted PostScript panel.
 currentInterpLabel :: ViewerState -> String
 currentInterpLabel st =
   let base = takeFileName (psFilePath (currentCase st))

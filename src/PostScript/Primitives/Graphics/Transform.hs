@@ -1,3 +1,4 @@
+-- 2D affine matrix operations and PostScript coordinate transform operators.
 module PostScript.Primitives.Graphics.Transform
   ( psTranslate,
     psRotate,
@@ -23,7 +24,7 @@ where
 
 import Control.Monad.State.Strict (gets, modify)
 import Data.Map.Strict qualified as Map
-import PostScript.Environment (modifyGState, newArray, peek, pop, push)
+import PostScript.Environment (modifyGState, newArray, peek, pop, popNum, push, toDouble)
 import PostScript.Types
   ( GraphicsState (..),
     Interpreter,
@@ -32,19 +33,6 @@ import PostScript.Types
     PSState (..),
     identityMatrix,
   )
-
--- Number conversion helpers
-toDouble :: Object -> Maybe Double
-toDouble (PSInteger n) = Just (fromIntegral n)
-toDouble (PSReal r) = Just r
-toDouble _ = Nothing
-
-popNum :: Interpreter Double
-popNum =
-  pop >>= \case
-    PSInteger n -> return (fromIntegral n)
-    PSReal r -> return r
-    _ -> error "typecheck: expected number"
 
 matrixToObjects :: Matrix -> [Object]
 matrixToObjects (a, b, c, d, tx, ty) =
@@ -98,27 +86,23 @@ psMatrix = newArray (matrixToObjects identityMatrix) >>= push
 psInitmatrix :: Interpreter ()
 psInitmatrix = modifyGState (\gs -> gs {ctm = identityMatrix})
 
+writeMatrixToArg :: Matrix -> Interpreter ()
+writeMatrixToArg m = do
+  aid <- popDestArray
+  writeMatrixArray aid m
+  push (PSArray aid)
+
 -- 'defaultmatrix': matrix -> matrix
 psDefaultmatrix :: Interpreter ()
-psDefaultmatrix = do
-  aid <- popDestArray
-  writeMatrixArray aid identityMatrix
-  push (PSArray aid)
+psDefaultmatrix = writeMatrixToArg identityMatrix
 
 -- 'identmatrix': matrix -> matrix
 psIdentmatrix :: Interpreter ()
-psIdentmatrix = do
-  aid <- popDestArray
-  writeMatrixArray aid identityMatrix
-  push (PSArray aid)
+psIdentmatrix = writeMatrixToArg identityMatrix
 
 -- 'currentmatrix': matrix -> matrix
 psCurrentmatrix :: Interpreter ()
-psCurrentmatrix = do
-  aid <- popDestArray
-  m <- gets (ctm . gState)
-  writeMatrixArray aid m
-  push (PSArray aid)
+psCurrentmatrix = gets (ctm . gState) >>= writeMatrixToArg
 
 -- 'setmatrix': matrix -> -
 psSetmatrix :: Interpreter ()
@@ -153,63 +137,40 @@ psInvertmatrix = do
       push (PSArray aid2)
     Nothing -> error "undefinedresult: singular matrix in invertmatrix"
 
--- 'translate': tx ty -> - OR tx ty matrix -> matrix
-psTranslate :: Interpreter ()
-psTranslate = do
-  top <- peek
-  case top of
+applyOrWriteMatrix :: Interpreter Matrix -> Interpreter ()
+applyOrWriteMatrix popMat =
+  peek >>= \case
     PSArray _ -> do
       aid <- popDestArray
-      ty <- popNum
-      tx <- popNum
-      let t = (1.0, 0.0, 0.0, 1.0, tx, ty)
-      writeMatrixArray aid t
+      mat <- popMat
+      writeMatrixArray aid mat
       push (PSArray aid)
     _ -> do
-      ty <- popNum
-      tx <- popNum
-      let t = (1.0, 0.0, 0.0, 1.0, tx, ty)
-      modifyGState (\gs -> gs {ctm = multiplyMatrix t (ctm gs)})
+      mat <- popMat
+      modifyGState (\gs -> gs {ctm = multiplyMatrix mat (ctm gs)})
+
+-- 'translate': tx ty -> - OR tx ty matrix -> matrix
+psTranslate :: Interpreter ()
+psTranslate = applyOrWriteMatrix $ do
+  ty <- popNum
+  tx <- popNum
+  pure (1.0, 0.0, 0.0, 1.0, tx, ty)
 
 -- 'scale': sx sy -> - OR sx sy matrix -> matrix
 psScale :: Interpreter ()
-psScale = do
-  top <- peek
-  case top of
-    PSArray _ -> do
-      aid <- popDestArray
-      sy <- popNum
-      sx <- popNum
-      let s = (sx, 0.0, 0.0, sy, 0.0, 0.0)
-      writeMatrixArray aid s
-      push (PSArray aid)
-    _ -> do
-      sy <- popNum
-      sx <- popNum
-      let s = (sx, 0.0, 0.0, sy, 0.0, 0.0)
-      modifyGState (\gs -> gs {ctm = multiplyMatrix s (ctm gs)})
+psScale = applyOrWriteMatrix $ do
+  sy <- popNum
+  sx <- popNum
+  pure (sx, 0.0, 0.0, sy, 0.0, 0.0)
 
 -- 'rotate': angle -> - OR angle matrix -> matrix
 psRotate :: Interpreter ()
-psRotate = do
-  top <- peek
-  case top of
-    PSArray _ -> do
-      aid <- popDestArray
-      deg <- popNum
-      let rad = deg * pi / 180.0
-          c = cos rad
-          s = sin rad
-          r = (c, s, -s, c, 0.0, 0.0)
-      writeMatrixArray aid r
-      push (PSArray aid)
-    _ -> do
-      deg <- popNum
-      let rad = deg * pi / 180.0
-          c = cos rad
-          s = sin rad
-          r = (c, s, -s, c, 0.0, 0.0)
-      modifyGState (\gs -> gs {ctm = multiplyMatrix r (ctm gs)})
+psRotate = applyOrWriteMatrix $ do
+  deg <- popNum
+  let rad = deg * pi / 180.0
+      c = cos rad
+      s = sin rad
+  pure (c, s, -s, c, 0.0, 0.0)
 
 -- Helper to pop point and optional matrix for projection operators
 popPointWithMatrix :: Interpreter ((Double, Double), Matrix)
@@ -244,26 +205,25 @@ psItransform = do
       push (PSReal x) >> push (PSReal y)
     Nothing -> error "undefinedresult: singular matrix in itransform"
 
+pushDelta :: Matrix -> (Double, Double) -> Interpreter ()
+pushDelta (a, b, c, d, _, _) (dx, dy) =
+  push (PSReal (a * dx + c * dy)) >> push (PSReal (b * dx + d * dy))
+
 -- 'dtransform': dx dy -> dx' dy' OR dx dy matrix -> dx' dy'
 psDtransform :: Interpreter ()
 psDtransform = do
-  ((dx, dy), (a, b, c, d, _, _)) <- popPointWithMatrix
-  let dx' = a * dx + c * dy
-      dy' = b * dx + d * dy
-  push (PSReal dx') >> push (PSReal dy')
+  (dpt, m) <- popPointWithMatrix
+  pushDelta m dpt
 
 -- 'idtransform': dx' dy' -> dx dy OR dx' dy' matrix -> dx dy
 psIdtransform :: Interpreter ()
 psIdtransform = do
-  ((dx, dy), m) <- popPointWithMatrix
+  (dpt, m) <- popPointWithMatrix
   case invertMatrix m of
-    Just (a, b, c, d, _, _) -> do
-      let dx' = a * dx + c * dy
-          dy' = b * dx + d * dy
-      push (PSReal dx') >> push (PSReal dy')
+    Just mInv -> pushDelta mInv dpt
     Nothing -> error "undefinedresult: singular matrix in idtransform"
 
--- Helpers for affine matrix math
+-- | Multiply two 2D affine matrices (m1 * m2).
 multiplyMatrix :: Matrix -> Matrix -> Matrix
 multiplyMatrix (a1, b1, c1, d1, tx1, ty1) (a2, b2, c2, d2, tx2, ty2) =
   ( a1 * a2 + b1 * c2,
@@ -274,10 +234,12 @@ multiplyMatrix (a1, b1, c1, d1, tx1, ty1) (a2, b2, c2, d2, tx2, ty2) =
     tx1 * b2 + ty1 * d2 + ty2
   )
 
+-- | Apply an affine matrix to a 2D point.
 transformPoint :: Matrix -> (Double, Double) -> (Double, Double)
 transformPoint (a, b, c, d, tx, ty) (x, y) =
   (a * x + c * y + tx, b * x + d * y + ty)
 
+-- | Invert a 2D affine matrix, returning Nothing if singular.
 invertMatrix :: Matrix -> Maybe Matrix
 invertMatrix (a, b, c, d, tx, ty)
   | abs det < 1e-12 = Nothing

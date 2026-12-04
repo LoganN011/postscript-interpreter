@@ -1,3 +1,4 @@
+-- PostScript path construction, arc sampling, flattening, and bounding-box operators.
 module PostScript.Primitives.Graphics.Path
   ( psNewpath,
     psMoveto,
@@ -24,6 +25,7 @@ import PostScript.Environment
   ( loopWhile,
     modifyGState,
     pop,
+    popNum,
     push,
     toCode,
   )
@@ -41,13 +43,6 @@ import PostScript.Types
   )
 
 -- Helpers for coordinate conversion and stack manipulation
-
-popNum :: Interpreter Double
-popNum =
-  pop >>= \case
-    PSInteger n -> return (fromIntegral n)
-    PSReal r -> return r
-    _ -> error "typecheck: expected number"
 
 popPoint :: Interpreter (Double, Double)
 popPoint = do
@@ -170,34 +165,17 @@ psArcn = addArc True
 
 -- Helper: subdivide arc into angular spans of at most 90 degrees
 arcAngleSpans :: Bool -> Double -> Double -> [(Double, Double)]
-arcAngleSpans False a1 a2 =
-  let diff = a2 - a1
+arcAngleSpans isClockwise a1 a2 =
+  let diff = if isClockwise then a1 - a2 else a2 - a1
       sweep
         | diff == 0.0 = 0.0
-        | diff > 0.0 =
-            let m = diff - fromIntegral (floor (diff / 360.0) :: Int) * 360.0
-             in if m == 0.0 then 360.0 else m
         | otherwise =
             let m = diff - fromIntegral (floor (diff / 360.0) :: Int) * 360.0
              in if m == 0.0 then 360.0 else m
       n = max 1 (ceiling (sweep / 90.0) :: Int)
       step = sweep / fromIntegral n
-   in [ (a1 + fromIntegral i * step, a1 + fromIntegral (i + 1) * step)
-      | i <- [0 .. n - 1]
-      ]
-arcAngleSpans True a1 a2 =
-  let diff = a1 - a2
-      sweep
-        | diff == 0.0 = 0.0
-        | diff > 0.0 =
-            let m = diff - fromIntegral (floor (diff / 360.0) :: Int) * 360.0
-             in if m == 0.0 then 360.0 else m
-        | otherwise =
-            let m = diff - fromIntegral (floor (diff / 360.0) :: Int) * 360.0
-             in if m == 0.0 then 360.0 else m
-      n = max 1 (ceiling (sweep / 90.0) :: Int)
-      step = sweep / fromIntegral n
-   in [ (a1 - fromIntegral i * step, a1 - fromIntegral (i + 1) * step)
+      signedStep = if isClockwise then -step else step
+   in [ (a1 + fromIntegral i * signedStep, a1 + fromIntegral (i + 1) * signedStep)
       | i <- [0 .. n - 1]
       ]
 
@@ -414,15 +392,14 @@ flattenSegments = go (0.0, 0.0)
     go (p0x, p0y) (CurveTo x1 y1 x2 y2 x3 y3 : xs) =
       let pts = sampleBezierPts 16 (p0x, p0y) (x1, y1) (x2, y2) (x3, y3)
        in map (uncurry LineTo) pts ++ go (x3, y3) xs
-    go _ (Arc cx cy r a1 a2 : xs) =
-      let pts = sampleArcPts False 16 cx cy r a1 a2
-          lastPt = if null pts then (cx, cy) else last pts
-       in map (uncurry LineTo) pts ++ go lastPt xs
-    go _ (ArcN cx cy r a1 a2 : xs) =
-      let pts = sampleArcPts True 16 cx cy r a1 a2
-          lastPt = if null pts then (cx, cy) else last pts
-       in map (uncurry LineTo) pts ++ go lastPt xs
+    go _ (Arc cx cy r a1 a2 : xs) = flattenArc False cx cy r a1 a2 xs
+    go _ (ArcN cx cy r a1 a2 : xs) = flattenArc True cx cy r a1 a2 xs
     go prev (ClosePath : xs) = ClosePath : go prev xs
+
+    flattenArc isClockwise cx cy r a1 a2 xs =
+      let pts = sampleArcPts isClockwise 16 cx cy r a1 a2
+          lastPt = if null pts then (cx, cy) else last pts
+       in map (uncurry LineTo) pts ++ go lastPt xs
 
 sampleBezierPts :: Int -> (Double, Double) -> (Double, Double) -> (Double, Double) -> (Double, Double) -> [(Double, Double)]
 sampleBezierPts n (x0, y0) (x1, y1) (x2, y2) (x3, y3) =
