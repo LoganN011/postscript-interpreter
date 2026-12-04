@@ -63,21 +63,41 @@ compilePages cmds =
         then [paperCanvas Blank]
         else map (paperCanvas . renderCommandsToPicture) pageCmds
 
--- | Compiles a list of GraphicCommands into a single Gloss Picture
+-- | Unwrap trivial 0- or 1-element Picture lists
+unwrapPics :: [Picture] -> Picture
+unwrapPics [] = Blank
+unwrapPics [p] = p
+unwrapPics ps = Pictures ps
+
+-- | Compiles a list of GraphicCommands into a single Gloss Picture, batching consecutive same-color strokes/fills
 renderCommandsToPicture :: [GraphicCommand] -> Picture
-renderCommandsToPicture cmds =
-  Pictures (map renderCmd cmds)
+renderCommandsToPicture = unwrapPics . groupCmds
   where
-    renderCmd (DrawStroke gs segs) = renderStroke gs segs
-    renderCmd (DrawFill gs _isEvenOdd segs) = renderFill gs segs
-    renderCmd (DrawText gs (x, y) txt) = renderText gs (x, y) txt
-    renderCmd DrawPage = Blank
+    groupCmds [] = []
+    groupCmds (DrawPage : rest) = groupCmds rest
+    groupCmds (DrawText gs pt txt : rest) = renderText gs pt txt : groupCmds rest
+    groupCmds (c : rest) =
+      let col = strokeOrFillColor c
+          (same, others) = span (isSameColor col) rest
+          pics = map renderStrokeOrFill (c : same)
+       in Color (psColorToGloss col) (unwrapPics pics) : groupCmds others
+
+    strokeOrFillColor (DrawStroke gs _) = rgbColor gs
+    strokeOrFillColor (DrawFill gs _ _) = rgbColor gs
+    strokeOrFillColor _ = (0, 0, 0)
+
+    isSameColor col (DrawStroke gs _) = rgbColor gs == col
+    isSameColor col (DrawFill gs _ _) = rgbColor gs == col
+    isSameColor _ _ = False
+
+    renderStrokeOrFill (DrawStroke gs segs) = renderStrokeBody gs segs
+    renderStrokeOrFill (DrawFill gs _isEvenOdd segs) = renderFillBody gs segs
+    renderStrokeOrFill _ = Blank
 
 -- | Render a stroke command as Gloss polylines or thick quads, clipped to page bounds
-renderStroke :: GraphicsState -> [PathSegment] -> Picture
-renderStroke gs segs =
+renderStrokeBody :: GraphicsState -> [PathSegment] -> Picture
+renderStrokeBody gs segs =
   let subpaths = segmentsToSubpaths segs
-      col = psColorToGloss (rgbColor gs)
       (a, b, c, d, _, _) = ctm gs
       scaleFactor = sqrt (abs (a * d - b * c))
       effScale = if scaleFactor == 0 then 1.0 else scaleFactor
@@ -94,8 +114,8 @@ renderStroke gs segs =
             let (dashPaths, zeroDots) = dashSubpath dashes dOffset pts
                 renderedDashes = [renderSubpath effW cap join (map toGlossPoint dp) | dp <- dashPaths, length dp >= 2]
                 renderedDots = [renderDot effW cap (toGlossPoint p) | p <- zeroDots]
-             in Pictures (renderedDashes ++ renderedDots)
-   in Color col $ Pictures (map mkPath subpaths)
+             in unwrapPics (renderedDashes ++ renderedDots)
+   in unwrapPics (map mkPath subpaths)
 
 -- | Render a subpath with given line width, line cap, and line join
 renderSubpath :: Float -> Int -> Int -> [Point] -> Picture
@@ -103,12 +123,12 @@ renderSubpath effW cap join pts = case pts of
   [] -> Blank
   [_] -> Blank
   [p0@(x0, y0), (x1, y1)]
-    | effW <= 1.0 && (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) < 0.25 ->
+    | effW <= 1.25 && (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) < 0.25 ->
         if cap == 1 || cap == 2
           then renderPixelDot (max 0.55 (effW / 2.0)) p0
           else renderClippedLines pts
   (p0 : _)
-    | effW <= 1.0 ->
+    | effW <= 1.25 ->
         let linePic = renderClippedLines pts
             caps =
               if cap == 1 || cap == 2
@@ -199,14 +219,16 @@ dashSubpath dashes offset pts =
 
 -- | Render thin line segments clipped to the [-pageHalfW, pageHalfW] x [-pageHalfH, pageHalfH] page rectangle
 renderClippedLines :: [Point] -> Picture
-renderClippedLines pts =
-  let segments = zip pts (drop 1 pts)
-      clipped =
-        [ (p1', p2')
-        | (p1, p2) <- segments,
-          Just (p1', p2') <- [clipSegmentToPage p1 p2]
-        ]
-   in Pictures [Line [p1, p2] | (p1, p2) <- clipped]
+renderClippedLines pts
+  | all isInsidePage pts = Line pts
+  | otherwise =
+      let segments = zip pts (drop 1 pts)
+          clipped =
+            [ (p1', p2')
+            | (p1, p2) <- segments,
+              Just (p1', p2') <- [clipSegmentToPage p1 p2]
+            ]
+       in Pictures [Line [p1, p2] | (p1, p2) <- clipped]
 
 -- | Render thick line segments as quads with vertex disks, clipped to page bounds
 renderThickSubpath :: Float -> Int -> Int -> [Point] -> Picture
@@ -214,17 +236,20 @@ renderThickSubpath w cap join pts =
   let strokeHalfW = w / 2.0
       segments = zip pts (drop 1 pts)
       clippedSegs =
-        [ (p1', p2')
-        | (p1, p2) <- segments,
-          Just (p1', p2') <- [clipSegmentToPage p1 p2]
-        ]
+        if all isInsidePage pts
+          then segments
+          else
+            [ (p1', p2')
+            | (p1, p2) <- segments,
+              Just (p1', p2') <- [clipSegmentToPage p1 p2]
+            ]
       quads = [makeQuad strokeHalfW cap p1 p2 | (p1, p2) <- clippedSegs]
       joints =
-        if join == 1 && length pts > 2
+        if join == 1 && strokeHalfW >= 1.5
           then
-            [ renderDisk strokeHalfW pt
-            | pt <- init (drop 1 pts),
-              isInsidePage pt
+            [ renderDisk strokeHalfW p1
+            | (p0, p1, p2) <- zip3 pts (drop 1 pts) (drop 2 pts),
+              isInsidePage p1 && needsRoundJoint p0 p1 p2
             ]
           else []
       endCaps = case (cap, pts) of
@@ -232,6 +257,14 @@ renderThickSubpath w cap join pts =
         _ -> []
    in Pictures (quads ++ joints ++ endCaps)
   where
+    needsRoundJoint (x0, y0) (x1, y1) (x2, y2) =
+      let dx1 = x1 - x0
+          dy1 = y1 - y0
+          dx2 = x2 - x1
+          dy2 = y2 - y1
+          l1sq = dx1 * dx1 + dy1 * dy1
+          l2sq = dx2 * dx2 + dy2 * dy2
+       in l1sq > 1e-4 && l2sq > 1e-4 && (dx1 * dx2 + dy1 * dy2) < 0.9 * sqrt (l1sq * l2sq)
     makeQuad hw cp (x1, y1) (x2, y2) =
       let dx = x2 - x1
           dy = y2 - y1
@@ -254,31 +287,69 @@ renderThickSubpath w cap join pts =
                       (x1' + nx, y1' + ny)
                     ]
 
--- | 12-sided polygon approximation for circular caps/dots
+-- | 8-sided polygon approximation for circular caps/dots
 renderDisk :: Float -> Point -> Picture
 renderDisk r (x, y) =
   Polygon
     [ (x + r * cos ang, y + r * sin ang)
-    | i <- [0 .. 11],
-      let ang = fromIntegral (i :: Int) * (pi / 6.0)
+    | i <- [0 .. 7],
+      let ang = fromIntegral (i :: Int) * (pi / 4.0)
     ]
 
 -- | Render a fill command as Gloss polygons, clipped to page bounds
-renderFill :: GraphicsState -> [PathSegment] -> Picture
-renderFill gs segs =
-  let col = psColorToGloss (rgbColor gs)
-      targetSegs = case clipPath gs of
-        Just cSegs | not (null cSegs) && isFillBoundingBox segs -> cSegs
-        _ -> segs
-      subpaths = segmentsToSubpaths targetSegs
-      mkPoly pts =
-        let glossPts = map toGlossPoint pts
-            clipped = clipPolygonToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH glossPts
-         in if length clipped < 3
-              then Blank
-              else Polygon clipped
-   in Color col $ Pictures (map mkPoly subpaths)
+renderFillBody :: GraphicsState -> [PathSegment] -> Picture
+renderFillBody gs segs = case (clipPath gs, tinyBounds segs) of
+  (Nothing, Just (minX, maxX, minY, maxY)) ->
+    let (x0, y0) = toGlossPoint (minX, minY)
+        (x1, y1) = toGlossPoint (maxX, maxY)
+     in if isInsidePage (x0, y0) && isInsidePage (x1, y1)
+          then Polygon [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+          else Blank
+  _ ->
+    let targetSegs = case clipPath gs of
+          Just cSegs | not (null cSegs) && isFillBoundingBox segs -> cSegs
+          _ -> segs
+        subpaths = segmentsToSubpaths targetSegs
+        mkPoly pts =
+          let glossPts = map toGlossPoint pts
+              clipped =
+                if all isInsidePage glossPts
+                  then glossPts
+                  else clipPolygonToRect (-pageHalfW) pageHalfW (-pageHalfH) pageHalfH glossPts
+           in if length clipped < 3
+                then Blank
+                else Polygon clipped
+     in unwrapPics (map mkPoly subpaths)
   where
+    tinyBounds [] = Nothing
+    tinyBounds (MoveTo x y : rest) = goB x x y y rest
+    tinyBounds _ = Nothing
+
+    goB mnX mxX mnY mxY []
+      | mxX - mnX <= 3.5 && mxY - mnY <= 3.5 = Just (mnX, mxX, mnY, mxY)
+      | otherwise = Nothing
+    goB mnX mxX mnY mxY (seg : rest) = case seg of
+      LineTo x y -> stepB x y rest
+      CurveTo x1 y1 x2 y2 x3 y3 ->
+        let mnX' = minimum [mnX, x1, x2, x3]
+            mxX' = maximum [mxX, x1, x2, x3]
+            mnY' = minimum [mnY, y1, y2, y3]
+            mxY' = maximum [mxY, y1, y2, y3]
+         in if mxX' - mnX' > 3.5 || mxY' - mnY' > 3.5
+              then Nothing
+              else goB mnX' mxX' mnY' mxY' rest
+      ClosePath -> goB mnX mxX mnY mxY rest
+      _ -> Nothing
+      where
+        stepB x y r =
+          let mnX' = min mnX x
+              mxX' = max mxX x
+              mnY' = min mnY y
+              mxY' = max mxY y
+           in if mxX' - mnX' > 3.5 || mxY' - mnY' > 3.5
+                then Nothing
+                else goB mnX' mxX' mnY' mxY' r
+
     isFillBoundingBox s =
       let pts = concat (segmentsToSubpaths s)
        in case pts of
@@ -420,9 +491,8 @@ renderOneChar gs (gx, gy) rotDeg str =
         if stemR <= 0.35
           then textPic
           else
-            let step = max 0.55 (stemR / 3.0)
-                steps = [-stemR, -stemR + step .. stemR]
-                offsets = [(dx, dy) | dx <- steps, dy <- steps, dx * dx + dy * dy <= stemR * stemR]
+            let r = min 1.2 (stemR * 0.5)
+                offsets = [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)]
              in Pictures [Translate dx dy textPic | (dx, dy) <- offsets]
       rotPic = if abs rotDeg > 0.01 then Rotate (-rotDeg) boldPic else boldPic
    in if isInsideRect (-pageHalfW - 200) (pageHalfW + 200) (-pageHalfH - 200) (pageHalfH + 200) (gx, gy)
@@ -507,8 +577,13 @@ segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
       go [(x, y)] (finishSub currSub acc) (x, y) (x, y) rest
     go currSub acc _ startPt (LineTo x y : rest) =
       go ((x, y) : currSub) acc (x, y) startPt rest
-    go currSub acc lastPt startPt (CurveTo x1 y1 x2 y2 x3 y3 : rest) =
-      let sampled = sampleBezier 20 lastPt (x1, y1) (x2, y2) (x3, y3)
+    go currSub acc lastPt@(lx, ly) startPt (CurveTo x1 y1 x2 y2 x3 y3 : rest) =
+      let spanEst = abs (x1 - lx) + abs (y1 - ly) + abs (x2 - x1) + abs (y2 - y1) + abs (x3 - x2) + abs (y3 - y2)
+          steps
+            | spanEst < 6.0 = 4
+            | spanEst < 40.0 = 8
+            | otherwise = 12
+          sampled = sampleBezier steps lastPt (x1, y1) (x2, y2) (x3, y3)
           curr' = reverse sampled ++ currSub
        in go curr' acc (x3, y3) startPt rest
     go currSub acc _ startPt (Arc cx cy r a1 a2 : rest) =
@@ -519,7 +594,11 @@ segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
       go (startPt : currSub) acc startPt startPt rest
 
     appendArc isClockwise cx cy r a1 a2 currSub acc startPt rest =
-      let sampled = sampleArc isClockwise 24 cx cy r a1 a2
+      let steps
+            | abs r < 4.0 = 6
+            | abs r < 20.0 = 10
+            | otherwise = 16
+          sampled = sampleArc isClockwise steps cx cy r a1 a2
           endPt = if null sampled then (cx, cy) else last sampled
        in go (reverse sampled ++ currSub) acc endPt startPt rest
 

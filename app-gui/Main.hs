@@ -3,6 +3,7 @@ module Main (main) where
 
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, tryTakeMVar)
+import Control.Exception (evaluate)
 import Data.Maybe (fromMaybe, listToMaybe)
 import GlossRender
   ( compilePages,
@@ -63,7 +64,7 @@ main = do
       playIO
         windowDisplay
         backgroundColor
-        30
+        20
         initialState
         renderWorld
         handleEvent
@@ -121,7 +122,8 @@ startBackgroundJob st rawIdx = do
       Right psSt -> do
         let cmds = reverse (graphicCommands psSt)
             pages = compilePages cmds
-            msg = "OK (" ++ show (length cmds) ++ " drawing commands)"
+        _ <- evaluate (foldr (seq . forcePicture) () pages)
+        let msg = "OK (" ++ show (length cmds) ++ " drawing commands)"
         putMVar mvar (newJobId, Right pages, msg)
 
   pure
@@ -353,6 +355,21 @@ currentImageLabel st = case refImagePaths (currentCase st) of
     let idx = pageIndex st
         p = if idx < length paths then paths !! idx else firstP
      in takeFileName p ++ formatPageSuffix idx (length paths)
+
+-- | Force a Gloss Picture tree to normal form so background threads complete construction off the UI thread
+forcePicture :: Picture -> ()
+forcePicture (Pictures ps) = foldr (seq . forcePicture) () ps
+forcePicture (Color _ p) = forcePicture p
+forcePicture (Translate _ _ p) = forcePicture p
+forcePicture (Rotate _ p) = forcePicture p
+forcePicture (Scale _ _ p) = forcePicture p
+forcePicture (Line pts) = forcePoints pts
+forcePicture (Polygon pts) = forcePoints pts
+forcePicture (Text s) = length s `seq` ()
+forcePicture _ = ()
+
+forcePoints :: [Point] -> ()
+forcePoints = foldr (\(x, y) acc -> x `seq` y `seq` acc) ()
 
 -- | Label for the right interpreted PostScript panel.
 currentInterpLabel :: ViewerState -> String
