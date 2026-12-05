@@ -9,6 +9,7 @@ where
 
 import Data.List (isInfixOf, sort)
 import Graphics.Gloss hiding (Arc)
+import PostScript.Primitives.Graphics.Path (sampleArcPts, sampleBezierPts)
 import PostScript.Primitives.Graphics.Render (splitByPages)
 import PostScript.Types
   ( GraphicCommand (..),
@@ -217,33 +218,25 @@ dashSubpath dashes offset pts =
                     go p1 segLen phaseIdx remDist curDash accDashes accDots
                in walkSegments pat (finalIdx, finalRem) (p2 : rest) accDRes accDtRes curDRes
 
--- | Render thin line segments clipped to the [-pageHalfW, pageHalfW] x [-pageHalfH, pageHalfH] page rectangle
+-- | Convert a polyline into line segments clipped to the US Letter page bounds.
+clippedSegments :: [Point] -> [(Point, Point)]
+clippedSegments pts
+  | all isInsidePage pts = segs
+  | otherwise = [(p1', p2') | (p1, p2) <- segs, Just (p1', p2') <- [clipSegmentToPage p1 p2]]
+  where
+    segs = zip pts (drop 1 pts)
+
+-- | Render thin line segments clipped to the page rectangle.
 renderClippedLines :: [Point] -> Picture
 renderClippedLines pts
   | all isInsidePage pts = Line pts
-  | otherwise =
-      let segments = zip pts (drop 1 pts)
-          clipped =
-            [ (p1', p2')
-            | (p1, p2) <- segments,
-              Just (p1', p2') <- [clipSegmentToPage p1 p2]
-            ]
-       in Pictures [Line [p1, p2] | (p1, p2) <- clipped]
+  | otherwise = Pictures [Line [p1, p2] | (p1, p2) <- clippedSegments pts]
 
--- | Render thick line segments as quads with vertex disks, clipped to page bounds
+-- | Render thick line segments as quads with vertex disks, clipped to page bounds.
 renderThickSubpath :: Float -> Int -> Int -> [Point] -> Picture
 renderThickSubpath w cap join pts =
   let strokeHalfW = w / 2.0
-      segments = zip pts (drop 1 pts)
-      clippedSegs =
-        if all isInsidePage pts
-          then segments
-          else
-            [ (p1', p2')
-            | (p1, p2) <- segments,
-              Just (p1', p2') <- [clipSegmentToPage p1 p2]
-            ]
-      quads = [makeQuad strokeHalfW cap p1 p2 | (p1, p2) <- clippedSegs]
+      quads = [makeQuad strokeHalfW cap p1 p2 | (p1, p2) <- clippedSegments pts]
       joints =
         if join == 1 && strokeHalfW >= 1.5
           then
@@ -583,7 +576,7 @@ segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
             | spanEst < 6.0 = 4
             | spanEst < 40.0 = 8
             | otherwise = 12
-          sampled = sampleBezier steps lastPt (x1, y1) (x2, y2) (x3, y3)
+          sampled = sampleBezierPts steps lastPt (x1, y1) (x2, y2) (x3, y3)
           curr' = reverse sampled ++ currSub
        in go curr' acc (x3, y3) startPt rest
     go currSub acc _ startPt (Arc cx cy r a1 a2 : rest) =
@@ -598,37 +591,6 @@ segmentsToSubpaths = go [] [] (0.0, 0.0) (0.0, 0.0)
             | abs r < 4.0 = 6
             | abs r < 20.0 = 10
             | otherwise = 16
-          sampled = sampleArc isClockwise steps cx cy r a1 a2
+          sampled = sampleArcPts isClockwise steps cx cy r a1 a2
           endPt = if null sampled then (cx, cy) else last sampled
        in go (reverse sampled ++ currSub) acc endPt startPt rest
-
--- | Sample points along a cubic Bézier curve
-sampleBezier :: Int -> (Double, Double) -> (Double, Double) -> (Double, Double) -> (Double, Double) -> [(Double, Double)]
-sampleBezier n (x0, y0) (x1, y1) (x2, y2) (x3, y3) =
-  [bezier (fromIntegral i / fromIntegral n) | i <- [1 .. n]]
-  where
-    bezier t =
-      let u = 1.0 - t
-          tt = t * t
-          uu = u * u
-          u3 = uu * u
-          t3 = tt * t
-          bx = u3 * x0 + 3.0 * uu * t * x1 + 3.0 * u * tt * x2 + t3 * x3
-          by = u3 * y0 + 3.0 * uu * t * y1 + 3.0 * u * tt * y2 + t3 * y3
-       in (bx, by)
-
--- | Sample points along a circular arc
-sampleArc :: Bool -> Int -> Double -> Double -> Double -> Double -> Double -> [(Double, Double)]
-sampleArc isClockwise n cx cy r a1 a2 =
-  let delta =
-        if isClockwise
-          then
-            let angSpan = if a1 <= a2 then a1 - a2 + 360.0 else a1 - a2
-             in -angSpan / fromIntegral n
-          else
-            let angSpan = if a2 <= a1 then a2 - a1 + 360.0 else a2 - a1
-             in angSpan / fromIntegral n
-   in [ let ang = (a1 + fromIntegral i * delta) * pi / 180.0
-         in (cx + r * cos ang, cy + r * sin ang)
-      | i <- [1 .. n]
-      ]

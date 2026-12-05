@@ -135,7 +135,7 @@ loopWhile (action : rest) = do
     then return ()
     else runLoopStep action (loopWhile rest)
 
--- Built-in operator name set for O(log n) lookup
+-- Built-in operator name set
 builtinSet :: Set String
 builtinSet =
   Set.fromList $

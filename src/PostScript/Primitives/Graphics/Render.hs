@@ -30,23 +30,19 @@ renderPathToSVG segs = unwords (map segToSVG segs)
     segToSVG (LineTo x y) = "L " ++ fmtD x ++ " " ++ fmtD y
     segToSVG (CurveTo x1 y1 x2 y2 x3 y3) =
       "C " ++ unwords (map fmtD [x1, y1, x2, y2, x3, y3])
-    segToSVG (Arc cx cy r a1 a2) =
-      let rad2 = a2 * pi / 180.0
-          x2 = cx + r * cos rad2
-          y2 = cy + r * sin rad2
-          angSpan = if a2 <= a1 then a2 - a1 + 360.0 else a2 - a1
-          largeArc = if angSpan > 180.0 then "1" else "0"
-          sweep = "1"
-       in "A " ++ fmtD r ++ " " ++ fmtD r ++ " 0 " ++ largeArc ++ " " ++ sweep ++ " " ++ fmtD x2 ++ " " ++ fmtD y2
-    segToSVG (ArcN cx cy r a1 a2) =
-      let rad2 = a2 * pi / 180.0
-          x2 = cx + r * cos rad2
-          y2 = cy + r * sin rad2
-          angSpan = if a1 <= a2 then a1 - a2 + 360.0 else a1 - a2
-          largeArc = if angSpan > 180.0 then "1" else "0"
-          sweep = "0"
-       in "A " ++ fmtD r ++ " " ++ fmtD r ++ " 0 " ++ largeArc ++ " " ++ sweep ++ " " ++ fmtD x2 ++ " " ++ fmtD y2
+    segToSVG (Arc cx cy r a1 a2) = arcToSVG False cx cy r a1 a2
+    segToSVG (ArcN cx cy r a1 a2) = arcToSVG True cx cy r a1 a2
     segToSVG ClosePath = "Z"
+
+    arcToSVG isCW cx cy r a1 a2 =
+      let rad2 = a2 * pi / 180.0
+          x2 = cx + r * cos rad2
+          y2 = cy + r * sin rad2
+          raw = if isCW then a1 - a2 else a2 - a1
+          angSpan = if raw <= 0 then raw + 360.0 else raw
+          largeArc = if angSpan > 180.0 then "1" else "0"
+          sweep = if isCW then "0" else "1"
+       in "A " ++ fmtD r ++ " " ++ fmtD r ++ " 0 " ++ largeArc ++ " " ++ sweep ++ " " ++ fmtD x2 ++ " " ++ fmtD y2
 
 -- Format RGB color as "rgb(r, g, b)"
 fmtRGB :: (Double, Double, Double) -> String

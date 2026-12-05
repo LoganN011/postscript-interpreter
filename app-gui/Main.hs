@@ -242,57 +242,42 @@ handleEvent event st = case event of
             (px, py) = panOffset st
         pure st {panOffset = (px + mx - ax, py + my - ay), dragAnchor = (mx, my)}
       else pure st
-  -- Mouse Wheel Zoom
   EventKey (MouseButton WheelUp) Down _ _ -> pure $ adjustZoom (* 1.15) st
   EventKey (MouseButton WheelDown) Down _ _ -> pure $ adjustZoom (/ 1.15) st
-  -- Reset View
   EventKey (SpecialKey KeySpace) Down _ _ -> pure (resetView st)
   EventKey (Char '0') Down _ _ -> pure (resetView st)
-  -- Test Navigation (Left/Right arrows)
   EventKey (SpecialKey KeyRight) Down _ _ -> startBackgroundJob st (activeIndex st + 1)
   EventKey (SpecialKey KeyLeft) Down _ _ -> startBackgroundJob st (activeIndex st - 1)
-  -- Page Navigation (Up/Down arrows)
-  EventKey (SpecialKey KeyDown) Down _ _ -> nextPage st
-  EventKey (SpecialKey KeyUp) Down _ _ -> prevPage st
-  -- Reload
+  EventKey (SpecialKey KeyDown) Down _ _ -> pure $ stepPage 1 st
+  EventKey (SpecialKey KeyUp) Down _ _ -> pure $ stepPage (-1) st
   EventKey (Char c) Down _ _ | c `elem` "rR" -> startBackgroundJob st (activeIndex st)
-  -- Quit
   EventKey (Char c) Down _ _ | c `elem` "qQ" -> quitApp st
   EventKey (SpecialKey KeyEsc) Down _ _ -> quitApp st
   _ -> pure st
 
--- | Helper to adjust zoom scale clamped between 0.2 and 5.0
+-- | Adjust zoom scale clamped to [0.2, 5.0].
 adjustZoom :: (Float -> Float) -> ViewerState -> ViewerState
 adjustZoom f s = s {zoomScale = min 5.0 (max 0.2 (f (zoomScale s)))}
 
--- | Reset pan and zoom to initial defaults
+-- | Reset pan and zoom to initial defaults.
 resetView :: ViewerState -> ViewerState
 resetView st = st {panOffset = (0.0, 0.0), zoomScale = defaultZoom}
 
--- | Total number of pages across interpreted and reference panels
+-- | Total number of pages across interpreted and reference panels.
 totalPageCount :: ViewerState -> Int
 totalPageCount st = max (length (currentTestPages st)) (length (referencePages st))
 
--- | Terminate background worker and quit application cleanly
+-- | Terminate background worker and exit cleanly.
 quitApp :: ViewerState -> IO a
 quitApp st = do
   mapM_ killThread (activeWorkerTid st)
   exitSuccess
 
--- | Step page index by delta, wrapping within available pages
-stepPage :: Int -> ViewerState -> IO ViewerState
+-- | Step page index by delta, wrapping within available pages.
+stepPage :: Int -> ViewerState -> ViewerState
 stepPage delta st =
   let total = max 1 (totalPageCount st)
-      nextIdx = (pageIndex st + delta) `mod` total
-   in pure st {pageIndex = nextIdx}
-
--- | Advances both reference and interpreted panels to the next page
-nextPage :: ViewerState -> IO ViewerState
-nextPage = stepPage 1
-
--- | Retreats both reference and interpreted panels to the previous page
-prevPage :: ViewerState -> IO ViewerState
-prevPage = stepPage (-1)
+   in st {pageIndex = (pageIndex st + delta) `mod` total}
 
 -- | Safely retrieves the page picture at the given index or returns fallback
 getPageAt :: [Picture] -> Int -> Picture -> Picture

@@ -1,12 +1,10 @@
--- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
+-- Top-level library entry point re-exporting types, lexer, and evaluator.
 module PostScript
-  ( -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
-module PostScript.Types,
-    -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
-module PostScript.Lexer,
-    -- Top-level PostScript library entry point re-exporting types, lexer, and evaluator.
-module PostScript.Evaluator,
+  ( module PostScript.Types,
+    module PostScript.Lexer,
+    module PostScript.Evaluator,
     executeScript,
+    executeScriptWith,
   )
 where
 
@@ -14,11 +12,11 @@ import PostScript.Evaluator
 import PostScript.Lexer
 import PostScript.Types
 
--- Executes a raw PostScript source string from a default initial interpreter state
+-- Run a PostScript source string from the default initial state.
 executeScript :: String -> IO (Either String PSState)
 executeScript = executeScriptWith initPSState
 
--- Executes a raw PostScript source string starting from a provided initial 'PSState'.
+-- Run a PostScript source string from a custom initial state.
 executeScriptWith :: PSState -> String -> IO (Either String PSState)
 executeScriptWith s0 input = case parsePostScript input of
   Left err -> return (Left ("Parse error: " ++ err))

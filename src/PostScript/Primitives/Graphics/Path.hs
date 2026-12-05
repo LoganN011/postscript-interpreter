@@ -17,6 +17,8 @@ module PostScript.Primitives.Graphics.Path
     psPathforall,
     psClippath,
     psStrokepath,
+    sampleBezierPts,
+    sampleArcPts,
   )
 where
 
@@ -116,29 +118,35 @@ psRlineto = do
   (xu, yu, m) <- getUserCurrentPoint "rlineto"
   addEndpoint LineTo (transformPoint m (xu + dx, yu + dy))
 
--- 'curveto': x1 y1 x2 y2 x3 y3 curveto -> append cubic bezier curve
+-- Append a cubic Bézier segment in device coordinates and update currentPoint.
+addCurve :: (Double, Double) -> (Double, Double) -> (Double, Double) -> Interpreter ()
+addCurve (x1, y1) (x2, y2) p3@(x3, y3) =
+  modifyGState $ \s ->
+    s
+      { currentPath = CurveTo x1 y1 x2 y2 x3 y3 : currentPath s,
+        currentPoint = Just p3
+      }
+
+-- 'curveto': x1 y1 x2 y2 x3 y3 curveto -> append cubic Bézier curve.
 psCurveto :: Interpreter ()
 psCurveto = do
   p3 <- popPoint
   p2 <- popPoint
   p1 <- popPoint
   (_, _, m) <- getUserCurrentPoint "curveto"
-  let (p1d, p2d, p3d) = (transformPoint m p1, transformPoint m p2, transformPoint m p3)
-  addEndpoint (\_ _ -> CurveTo (fst p1d) (snd p1d) (fst p2d) (snd p2d) (fst p3d) (snd p3d)) p3d
+  addCurve (transformPoint m p1) (transformPoint m p2) (transformPoint m p3)
 
--- 'rcurveto': relative cubic bezier curve
+-- 'rcurveto': dx1 dy1 dx2 dy2 dx3 dy3 rcurveto -> relative cubic Bézier curve.
 psRcurveto :: Interpreter ()
 psRcurveto = do
   (dx3, dy3) <- popPoint
   (dx2, dy2) <- popPoint
   (dx1, dy1) <- popPoint
   (xu, yu, m) <- getUserCurrentPoint "rcurveto"
-  let (p1d, p2d, p3d) =
-        ( transformPoint m (xu + dx1, yu + dy1),
-          transformPoint m (xu + dx2, yu + dy2),
-          transformPoint m (xu + dx3, yu + dy3)
-        )
-  addEndpoint (\_ _ -> CurveTo (fst p1d) (snd p1d) (fst p2d) (snd p2d) (fst p3d) (snd p3d)) p3d
+  addCurve
+    (transformPoint m (xu + dx1, yu + dy1))
+    (transformPoint m (xu + dx2, yu + dy2))
+    (transformPoint m (xu + dx3, yu + dy3))
 
 -- 'closepath': close current subpath back to most recent moveto
 psClosepath :: Interpreter ()
@@ -417,14 +425,9 @@ sampleBezierPts n (x0, y0) (x1, y1) (x2, y2) (x3, y3) =
 
 sampleArcPts :: Bool -> Int -> Double -> Double -> Double -> Double -> Double -> [(Double, Double)]
 sampleArcPts isClockwise n cx cy r a1 a2 =
-  let delta =
-        if isClockwise
-          then
-            let angSpan = if a1 <= a2 then a1 - a2 + 360.0 else a1 - a2
-             in -angSpan / fromIntegral n
-          else
-            let angSpan = if a2 <= a1 then a2 - a1 + 360.0 else a2 - a1
-             in angSpan / fromIntegral n
+  let raw = if isClockwise then a1 - a2 else a2 - a1
+      angSpan = if raw <= 0 then raw + 360.0 else raw
+      delta = (if isClockwise then -angSpan else angSpan) / fromIntegral n
    in [ let ang = (a1 + fromIntegral i * delta) * pi / 180.0
          in (cx + r * cos ang, cy + r * sin ang)
       | i <- [1 .. n]

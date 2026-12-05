@@ -18,23 +18,32 @@ where
 
 import Control.Monad (when)
 import Control.Monad.State.Strict (gets, modify)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import PostScript.Environment (defineSymbol, lookupDict, modifyGState, newDict, pop, popNum, push)
+import Data.Maybe (fromMaybe)
+import PostScript.Environment (defineSymbol, lookupDict, modifyGState, newDict, pop, popNum, push, toCode, toDouble)
 import PostScript.Primitives.Dictionary (popKey)
 import PostScript.Primitives.Graphics.Render (renderTextToSVG)
 import PostScript.Primitives.Graphics.Transform (invertMatrix, transformPoint)
 import PostScript.Types
 
--- | Create a scaled copy of a font dictionary
+-- Read font scale factor from a font dictionary, falling back to defScale.
+dictFontScale :: Double -> Map String Object -> Double
+dictFontScale defScale d = fromMaybe defScale (Map.lookup "Scale" d >>= toDouble)
+
+-- Read FontName from a font dictionary, falling back to Helvetica.
+dictFontName :: Map String Object -> String
+dictFontName d = case Map.lookup "FontName" d of
+  Just (PSName s) -> s
+  Just (PSString s) -> s
+  Just (PSSymbol s) -> s
+  _ -> "Helvetica"
+
 scaleFontDict :: Int -> Double -> Interpreter ()
 scaleFontDict did factor = do
-  heap <- gets dictHeap
-  let d = Map.findWithDefault Map.empty did heap
-      fName = Map.findWithDefault (PSName "Helvetica") "FontName" d
-      oldScale = case Map.lookup "Scale" d of
-        Just (PSReal s) -> s
-        Just (PSInteger n) -> fromIntegral n
-        _ -> 1.0
+  d <- gets (Map.findWithDefault Map.empty did . dictHeap)
+  let fName = Map.findWithDefault (PSName "Helvetica") "FontName" d
+      oldScale = dictFontScale 1.0 d
   newDict (Map.insert "Scale" (PSReal (factor * oldScale)) (Map.insert "FontName" fName d)) >>= push
 
 -- | Convert device-space point to user coordinates using inverse CTM
@@ -77,24 +86,13 @@ psScalefont = do
     PSDict did -> scaleFontDict did scale
     _ -> error "typecheck: scalefont expected font dictionary and number"
 
--- 'setfont': font setfont -> set active font in GraphicsState
+-- 'setfont': font setfont -> activate font dictionary in GraphicsState.
 psSetfont :: Interpreter ()
-psSetfont = do
-  fontObj <- pop
-  case fontObj of
+psSetfont =
+  pop >>= \case
     PSDict did -> do
-      heap <- gets dictHeap
-      let d = Map.findWithDefault Map.empty did heap
-          fName = case Map.lookup "FontName" d of
-            Just (PSName s) -> s
-            Just (PSString s) -> s
-            Just (PSSymbol s) -> s
-            _ -> "Helvetica"
-          fSize = case Map.lookup "Scale" d of
-            Just (PSReal s) -> s
-            Just (PSInteger n) -> fromIntegral n
-            _ -> 10.0
-      modifyGState (\gs -> gs {fontName = fName, fontSize = fSize})
+      d <- gets (Map.findWithDefault Map.empty did . dictHeap)
+      modifyGState (\gs -> gs {fontName = dictFontName d, fontSize = dictFontScale 10.0 d})
     _ -> error "typecheck: setfont expected font dictionary"
 
 -- 'currentfont': currentfont -> font
@@ -174,44 +172,23 @@ psAwidthshow = do
     )
     txt
 
--- 'kshow': proc string kshow -> -
+-- 'kshow': proc string kshow -> show each char and invoke proc with adjacent char codes.
 psKshow :: ([Object] -> Interpreter ()) -> Interpreter ()
 psKshow evalProg = do
   txt <- popKey
   procObj <- pop
   let len = length txt
-      execProc = case procObj of
-        PSBlock objs -> evalProg objs
-        PSSymbol _ -> evalProg [procObj]
-        PSOperator _ -> evalProg [procObj]
-        _ -> push procObj
   mapM_
     ( \(i, c) -> do
         gs <- gets gState
         case currentPoint gs of
           Nothing -> error "nocurrentpoint: kshow requires an active current point"
           Just ptD -> do
-            let svgElem = renderTextToSVG gs ptD [c]
-                cmd = DrawText gs ptD [c]
-            modify $ \s ->
-              s
-                { canvasElements = svgElem : canvasElements s,
-                  graphicCommands = cmd : graphicCommands s
-                }
-            let m = ctm gs
-                mInv = invertMatrix m
-                (xu, yu) = case mInv of
-                  Just inv -> transformPoint inv ptD
-                  Nothing -> ptD
-                charWidth = fontSize gs * 0.55
-                newPt = transformPoint m (xu + charWidth, yu)
-            modifyGState (\s' -> s' {currentPoint = Just newPt})
+            emitTextAndAdvance gs ptD [c] 0.0 0.0
             when (i < len - 1) $ do
-              let cPrev = fromEnum c :: Int
-                  cNext = fromEnum (txt !! (i + 1)) :: Int
-              push (PSInteger cPrev)
-              push (PSInteger cNext)
-              execProc
+              push (PSInteger (fromEnum c))
+              push (PSInteger (fromEnum (txt !! (i + 1))))
+              evalProg (toCode procObj)
     )
     (zip [0 ..] txt)
 

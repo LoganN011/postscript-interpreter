@@ -24,6 +24,7 @@ where
 
 import Control.Monad.State.Strict (gets, modify)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import PostScript.Environment (modifyGState, newArray, peek, pop, popNum, push, toDouble)
 import PostScript.Types
   ( GraphicsState (..),
@@ -49,6 +50,7 @@ objectsToMatrix [o1, o2, o3, o4, o5, o6] = do
   Just (a, b, c, d, tx, ty)
 objectsToMatrix _ = Nothing
 
+-- Pop a 6-element numeric matrix array from the stack.
 popMatrix :: Interpreter (Int, Matrix)
 popMatrix = do
   obj <- pop
@@ -62,6 +64,7 @@ popMatrix = do
         Nothing -> error "undefined: array not found on heap"
     _ -> error "typecheck: expected matrix array"
 
+-- Pop a destination array with at least 6 slots for matrix output operators.
 popDestArray :: Interpreter Int
 popDestArray =
   pop >>= \case
@@ -126,17 +129,20 @@ psConcatmatrix = do
   writeMatrixArray aid3 mRes
   push (PSArray aid3)
 
+-- Invert a matrix or raise an undefinedresult error if singular.
+invertOrError :: String -> Matrix -> Matrix
+invertOrError op m =
+  fromMaybe (error ("undefinedresult: singular matrix in " ++ op)) (invertMatrix m)
+
 -- 'invertmatrix': m1 m2 -> m2
 psInvertmatrix :: Interpreter ()
 psInvertmatrix = do
   aid2 <- popDestArray
   (_, m1) <- popMatrix
-  case invertMatrix m1 of
-    Just mInv -> do
-      writeMatrixArray aid2 mInv
-      push (PSArray aid2)
-    Nothing -> error "undefinedresult: singular matrix in invertmatrix"
+  writeMatrixArray aid2 (invertOrError "invertmatrix" m1)
+  push (PSArray aid2)
 
+-- Either write the generated matrix into a trailing array argument or post-multiply onto CTM.
 applyOrWriteMatrix :: Interpreter Matrix -> Interpreter ()
 applyOrWriteMatrix popMat =
   peek >>= \case
@@ -172,56 +178,41 @@ psRotate = applyOrWriteMatrix $ do
       s = sin rad
   pure (c, s, -s, c, 0.0, 0.0)
 
--- Helper to pop point and optional matrix for projection operators
+-- Pop (x, y) and an optional trailing matrix (defaults to current CTM).
 popPointWithMatrix :: Interpreter ((Double, Double), Matrix)
 popPointWithMatrix = do
-  top <- peek
-  case top of
-    PSArray _ -> do
-      (_, m) <- popMatrix
-      y <- popNum
-      x <- popNum
-      return ((x, y), m)
-    _ -> do
-      m <- gets (ctm . gState)
-      y <- popNum
-      x <- popNum
-      return ((x, y), m)
+  m <- peek >>= \case
+    PSArray _ -> snd <$> popMatrix
+    _ -> gets (ctm . gState)
+  y <- popNum
+  x <- popNum
+  pure ((x, y), m)
 
--- 'transform': x y -> x' y' OR x y matrix -> x' y'
 psTransform :: Interpreter ()
 psTransform = do
   (pt, m) <- popPointWithMatrix
   let (x', y') = transformPoint m pt
   push (PSReal x') >> push (PSReal y')
 
--- 'itransform': x' y' -> x y OR x' y' matrix -> x y
 psItransform :: Interpreter ()
 psItransform = do
   (pt, m) <- popPointWithMatrix
-  case invertMatrix m of
-    Just mInv -> do
-      let (x, y) = transformPoint mInv pt
-      push (PSReal x) >> push (PSReal y)
-    Nothing -> error "undefinedresult: singular matrix in itransform"
+  let (x, y) = transformPoint (invertOrError "itransform" m) pt
+  push (PSReal x) >> push (PSReal y)
 
 pushDelta :: Matrix -> (Double, Double) -> Interpreter ()
 pushDelta (a, b, c, d, _, _) (dx, dy) =
   push (PSReal (a * dx + c * dy)) >> push (PSReal (b * dx + d * dy))
 
--- 'dtransform': dx dy -> dx' dy' OR dx dy matrix -> dx' dy'
 psDtransform :: Interpreter ()
 psDtransform = do
   (dpt, m) <- popPointWithMatrix
   pushDelta m dpt
 
--- 'idtransform': dx' dy' -> dx dy OR dx' dy' matrix -> dx dy
 psIdtransform :: Interpreter ()
 psIdtransform = do
   (dpt, m) <- popPointWithMatrix
-  case invertMatrix m of
-    Just mInv -> pushDelta mInv dpt
-    Nothing -> error "undefinedresult: singular matrix in idtransform"
+  pushDelta (invertOrError "idtransform" m) dpt
 
 -- | Multiply two 2D affine matrices (m1 * m2).
 multiplyMatrix :: Matrix -> Matrix -> Matrix

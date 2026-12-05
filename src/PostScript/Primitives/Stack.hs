@@ -43,6 +43,7 @@ where
 
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (gets, modify)
+import Data.List (isPrefixOf)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import PostScript.Environment (isBuiltin, loopWhile, newArray, newDict, peek, pop, popTwo, push, toCode)
@@ -421,7 +422,13 @@ showInRadix radix num
         go 0 = ""
         go x = (digits !! (x `mod` radix)) : go (x `div` radix)
 
--- | Format a number into a string in the given radix (2..36).
+-- Write a formatted string into an existing PSString across stack/dicts and push the slice.
+writeFormatted :: Object -> String -> String -> Interpreter ()
+writeFormatted strObj orig formatted = do
+  mutateStringInState strObj (formatted ++ drop (length formatted) orig)
+  push (PSString formatted)
+
+-- 'cvrs': num radix string cvrs -> substring formatted in base 2..36.
 psCvrs :: Interpreter ()
 psCvrs = do
   strObj <- pop
@@ -436,29 +443,22 @@ psCvrs = do
               | fromIntegral (round r :: Int) == r -> showInRadix radix (round r :: Int)
               | otherwise -> show r
             _ -> error "cvrs expected number"
-      let newS = formatted ++ drop (length formatted) s
-      mutateStringInState strObj newS
-      push (PSString formatted)
+      writeFormatted strObj s formatted
     _ -> error "cvrs arguments mismatch"
 
--- 'anchorsearch': string seek anchorsearch -> post match true OR string false
+-- 'anchorsearch': str seek anchorsearch -> post match true | str false.
 psAnchorsearch :: Interpreter ()
 psAnchorsearch = do
   seekObj <- pop
   strObj <- pop
   case (strObj, seekObj) of
     (PSString s, PSString seek) ->
-      if take (length seek) s == seek
-        then do
-          push (PSString (drop (length seek) s))
-          push (PSString seek)
-          push (PSBoolean True)
-        else do
-          push (PSString s)
-          push (PSBoolean False)
+      if seek `isPrefixOf` s
+        then push (PSString (drop (length seek) s)) >> push (PSString seek) >> push (PSBoolean True)
+        else push (PSString s) >> push (PSBoolean False)
     _ -> error "anchorsearch requires strings"
 
--- 'search': string seek search -> post match pre true OR string false
+-- 'search': str seek search -> post match pre true | str false.
 psSearch :: Interpreter ()
 psSearch = do
   seekObj <- pop
@@ -466,24 +466,19 @@ psSearch = do
   case (strObj, seekObj) of
     (PSString s, PSString seek) ->
       case findSub seek s of
-        Just (pre, match, post) -> do
-          push (PSString post)
-          push (PSString match)
-          push (PSString pre)
-          push (PSBoolean True)
-        Nothing -> do
-          push (PSString s)
-          push (PSBoolean False)
+        Just (pre, match, post) ->
+          push (PSString post) >> push (PSString match) >> push (PSString pre) >> push (PSBoolean True)
+        Nothing -> push (PSString s) >> push (PSBoolean False)
     _ -> error "search requires strings"
   where
     findSub needle haystack = go "" haystack
       where
         go _ [] = if null needle then Just ("", "", "") else Nothing
         go acc str@(c : cs)
-          | take (length needle) str == needle = Just (reverse acc, needle, drop (length needle) str)
+          | needle `isPrefixOf` str = Just (reverse acc, needle, drop (length needle) str)
           | otherwise = go (c : acc) cs
 
--- 'cvs': any string cvs -> substring
+-- 'cvs': any string cvs -> substring formatted as text.
 psCvs :: Interpreter ()
 psCvs = do
   strObj <- pop
@@ -491,10 +486,7 @@ psCvs = do
   case strObj of
     PSString s -> do
       h <- gets arrayHeap
-      let formatted = formatObject h False valObj
-          newS = formatted ++ drop (length formatted) s
-      mutateStringInState strObj newS
-      push (PSString formatted)
+      writeFormatted strObj s (formatObject h False valObj)
     _ -> error "cvs requires string"
 
 -- Mutates string in-place across stack and dictionaries

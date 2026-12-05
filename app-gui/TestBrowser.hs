@@ -9,6 +9,7 @@ import Control.Exception (SomeException, catch)
 import Control.Monad (filterM)
 import Data.Char (toLower)
 import Data.List (nubBy, sortOn)
+import Data.Maybe (listToMaybe)
 import PostScript (executeScript)
 import PostScript.Types (PSState)
 import System.Directory
@@ -117,14 +118,9 @@ findNumberedImages base pageNum
           -- Stop at first missing page if pageNum > 1
           pure []
 
--- | Return the first file path in the list that exists on disk.
+-- | Return the first candidate file path that exists on disk.
 findFirstExisting :: [FilePath] -> IO (Maybe FilePath)
-findFirstExisting [] = pure Nothing
-findFirstExisting (candidate : rest) = do
-  exists <- doesFileExist candidate
-  if exists
-    then pure (Just candidate)
-    else findFirstExisting rest
+findFirstExisting candidates = listToMaybe <$> filterM doesFileExist candidates
 
 -- | Executes the .ps file at path and returns the executed state or error string
 loadTestExecution :: FilePath -> IO (Either String PSState)

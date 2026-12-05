@@ -34,18 +34,13 @@ evalEquality expectEq = do
   a <- pop
   let eqVal = case (a, b) of
         (PSInteger x, PSInteger y) -> x == y
-        (PSReal x, PSReal y) -> x == y
         _ -> case (toDouble a, toDouble b) of
           (Just x, Just y) -> x == y
           _ -> a == b
   push (PSBoolean (if expectEq then eqVal else not eqVal))
 
--- 'eq': any1 any2 eq -> bool
-psEq :: Interpreter ()
+psEq, psNe :: Interpreter ()
 psEq = evalEquality True
-
--- 'ne': any1 any2 ne -> bool
-psNe :: Interpreter ()
 psNe = evalEquality False
 
 -- Order comparison function
