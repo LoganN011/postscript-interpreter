@@ -4,29 +4,237 @@
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{enumitem}
-\usepackage[lmargin=0.75in, rmargin=0.75in, tmargin=0.55in, bmargin=0.55in]{geometry}
+\usepackage[margin=0.9in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
 
-\setlist[itemize]{itemsep=2pt, topsep=3pt, parsep=0pt}
+\setlist[itemize]{itemsep=3pt, topsep=4pt, parsep=0pt}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.97}
+\definecolor{codeframe}{rgb}{0.85,0.85,0.88}
+\definecolor{commentcolor}{rgb}{0.4,0.45,0.5}
+\definecolor{keywordcolor}{rgb}{0.1,0.3,0.65}
 
 \lstset{
-  basicstyle=\ttfamily\scriptsize,
+  language=Haskell,
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  commentstyle=\color{commentcolor}\itshape,
+  keywordstyle=\color{keywordcolor}\bfseries,
   breaklines=true,
   columns=fullflexible,
-  keepspaces=true
+  keepspaces=true,
+  aboveskip=6pt,
+  belowskip=6pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt
 }
 
 \begin{document}
 
-\begingroup  
+\begingroup
     \centering
-    {\Large Semester Project: PostScript Interpreter}\\[0.3em]
+    {\LARGE\bfseries Semester Project: PostScript Interpreter}\\[0.4em]
     {\normalsize Logan Nunno \quad---\quad CS 556: Advanced Declarative Programming}\par
 \endgroup
-\vspace{0.4em}
+\vspace{0.5em}
 \hrule
-\vspace{0.6em}
+\vspace{0.8em}
 
+\section{Overview}
 
+For this project, I wrote a PostScript interpreter in Haskell. It reads \texttt{.ps} and \texttt{.eps} files, runs the stack-based PostScript program, and turns the resulting drawing commands into SVG files. I also built a small desktop viewer using Gloss that renders the interpreter's output next to reference images so I could inspect drawings visually while debugging.
 
+At a high level, the program runs as a four-stage pipeline:
+\begin{enumerate}[itemsep=2pt, topsep=4pt]
+    \item \textbf{Lexing and parsing:} \texttt{PostScript.Lexer} uses Megaparsec to turn raw PostScript source text into a list of \texttt{Object} values.
+    \item \textbf{Evaluation:} \texttt{PostScript.Evaluator} steps through those objects inside a \texttt{StateT PSState IO} monad, mutating the operand stack, dictionary stack, and graphics state.
+    \item \textbf{Command recording:} Painting operators such as \texttt{stroke}, \texttt{fill}, \texttt{show}, and \texttt{showpage} record intermediate \texttt{GraphicCommand} values (alongside per-element SVG strings in \texttt{canvasElements}), which keeps page assembly separate from execution.
+    \item \textbf{Rendering:} Either the CLI (\texttt{app/Main.hs}) converts those commands into one or more SVG documents via \texttt{PostScript.Primitives.Graphics.Render}, or the Gloss GUI (\texttt{app-gui/}) draws them to a window.
+\end{enumerate}
+
+Splitting evaluation from rendering turned out to be one of the more useful decisions in the codebase. Because the interpreter records device-space \texttt{GraphicCommand} values instead of tying itself to a single output format, both the SVG backend and the Gloss viewer work from the exact same execution trace.
+
+\section{Core Data Model and State}
+
+PostScript is dynamically typed, stack-based, and relies on mutable dictionaries and arrays. Modeling that in Haskell meant deciding how to represent both values and shared references without making the rest of the code awkward to work with.
+
+Every PostScript value is represented by the \texttt{Object} algebraic data type in \texttt{PostScript.Types}:
+
+\begin{lstlisting}
+data Object
+  = PSInteger !Int
+  | PSReal !Double
+  | PSBoolean !Bool
+  | PSString !String
+  | PSName !String       -- /name literal
+  | PSSymbol !String     -- executable identifier
+  | PSOperator !String   -- built-in operator (from bind or //name)
+  | PSBlock ![Object]    -- { ... } procedure
+  | PSDict !Int          -- reference into dictHeap
+  | PSArray !Int         -- reference into arrayHeap
+  | PSNull
+  | PSMark
+  | PSSave !Int          -- reference into saveSnapshots
+  deriving (Show, Eq)
+\end{lstlisting}
+
+A key detail here is that \texttt{PSDict} and \texttt{PSArray} do not hold maps or lists directly. Instead, they store integer IDs that index into \texttt{dictHeap} and \texttt{arrayHeap} inside \texttt{PSState}:
+
+\begin{lstlisting}
+data PSState = PSState
+  { operandStack :: ![Object],
+    dictStack :: ![Int],
+    dictHeap :: !(Map Int (Map String Object)),
+    arrayHeap :: !(Map Int [Object]),
+    nextId :: !Int,
+    randSeed :: !Int,
+    gState :: !GraphicsState,
+    gStateStack :: ![GraphicsState],
+    saveSnapshots :: ![(Int, Map Int (Map String Object), Map Int [Object], GraphicsState)],
+    canvasElements :: ![String],
+    graphicCommands :: ![GraphicCommand],
+    executionTerminated :: !Bool,
+    loopExited :: !Bool,
+    printAction :: String -> IO ()
+  }
+\end{lstlisting}
+
+If dictionaries and arrays were stored by value on the operand stack, mutating a dictionary with \texttt{def} or \texttt{put} after duplicating a reference to it would only update one copy. Keeping them in integer-keyed maps on \texttt{PSState} gives them reference semantics while staying completely pure inside \texttt{StateT PSState IO}. It also makes PostScript's \texttt{save} and \texttt{restore} operators cheap: because Haskell's \texttt{Data.Map.Strict} is persistent, \texttt{saveSnapshots} just stores the tuple \texttt{(nextId, dictHeap, arrayHeap, gState)} in $O(1)$ time without deep-copying anything.
+
+The interpreter monad itself is \texttt{type Interpreter a = StateT PSState IO a}. Using \texttt{IO} at the base of the stack lets operators like \texttt{print}, \texttt{=}, and \texttt{==} write output via \texttt{printAction}, which defaults to \texttt{putStr} in normal execution and can be swapped out for an \texttt{IORef} collector in the test suite.
+
+\section{Lexing and Parsing}
+
+PostScript syntax is fairly uniform, so \texttt{PostScript.Lexer} parses directly into \texttt{[Object]} using Megaparsec without a separate tokenization pass. Whitespace (any ASCII character $\le$ \texttt{' '}) and \texttt{\%} line comments are skipped by a custom space consumer, and identifiers stop at PostScript's delimiter characters (\texttt{\%()<>[]\{\}/}).
+
+A few PostScript-specific rules required extra care in the lexer:
+\begin{itemize}
+    \item \textbf{Numbers and radix literals:} \texttt{pNumber} handles signed integers, floating-point numbers with optional exponents (including trailing-dot reals like \texttt{1.}), and \texttt{base\#digits} radix integers for bases 2 through 36.
+    \item \textbf{Strings with nested parentheses:} PostScript strings are delimited by \texttt{(} and \texttt{)}, and balanced parentheses inside a string do not need to be escaped. \texttt{pStringContent} handles this recursively alongside standard backslash escapes (\texttt{\textbackslash n}, \texttt{\textbackslash r}, \texttt{\textbackslash t}, \texttt{\textbackslash\textbackslash}, \texttt{\textbackslash(}, \texttt{\textbackslash)}).
+    \item \textbf{Names and immediate evaluation:} \texttt{/name} parses as a literal \texttt{PSName}, while \texttt{//name} uses \texttt{isBuiltin} to resolve built-in names into \texttt{PSOperator} at parse time rather than waiting for dictionary lookup.
+    \item \textbf{Dynamic tokenization:} The lexer also exposes \texttt{parseOneToken}, which returns the next parsed \texttt{Object} along with the unconsumed input string so PostScript's \texttt{token} operator can parse strings at runtime.
+\end{itemize}
+
+\section{How the Interpreter Works}
+
+Execution starts in \texttt{evalProgram}, which walks through a list of \texttt{Object}s one at a time and stops early if either \texttt{executionTerminated} (set by \texttt{quit}) or \texttt{loopExited} (set by \texttt{exit}) becomes true. Each object is handed to \texttt{evalObject}:
+
+\begin{lstlisting}
+evalObject :: Object -> Interpreter ()
+evalObject (PSOperator name) = executeBuiltin name
+evalObject (PSSymbol name) = do
+  mVal <- lookupDict name
+  case mVal of
+    Just (PSBlock code) -> evalProgram code
+    Just (PSOperator op) -> executeBuiltin op
+    Just (PSSymbol sym) -> evalObject (PSSymbol sym)
+    Just val -> push val
+    Nothing -> executeBuiltin name
+evalObject obj = push obj
+\end{lstlisting}
+
+This small function captures PostScript's evaluation model. Literals (numbers, strings, \texttt{/name}s, \texttt{\{...\}} procedure blocks, dictionary/array references) are pushed onto \texttt{operandStack}. Executable symbols (\texttt{PSSymbol}) trigger \texttt{lookupDict}, which walks \texttt{dictStack} from top to bottom. That gives PostScript its dynamic scoping: if a symbol is defined in a local dictionary pushed with \texttt{begin}, that definition shadows anything deeper on \texttt{dictStack}, including built-in names. If the lookup finds a procedure block, it runs immediately; if it finds a value like an integer or array, that value is pushed onto the stack; if nothing is found, the interpreter falls back to \texttt{builtinTable}.
+
+\subsection{Control Flow and \texttt{bind}}
+
+Control-flow operators (\texttt{if}, \texttt{ifelse}, \texttt{repeat}, \texttt{for}, \texttt{loop}, \texttt{exec}, and \texttt{forall}) live in \texttt{Control.hs} and \texttt{Stack.hs}, separate from \texttt{Evaluator.hs} (as do \texttt{pathforall} in \texttt{Path.hs} and \texttt{kshow} in \texttt{Text.hs}). To avoid circular module dependencies, \texttt{builtinTable} passes \texttt{evalProgram} into those operators as a higher-order function parameter.
+
+Loops need a way to break out cleanly when \texttt{exit} runs, possibly several nested procedure calls deep. Rather than throwing Haskell exceptions for normal control flow, \texttt{exit} sets \texttt{loopExited = True} in \texttt{PSState}. Both \texttt{evalProgram} and the loop helpers (\texttt{runLoopStep} and \texttt{loopWhile} in \texttt{PostScript.Environment}) check this flag before continuing, and \texttt{runLoopStep} clears \texttt{loopExited} back to \texttt{False} once the innermost loop catches it.
+
+The interpreter also implements \texttt{bind}, which walks a \texttt{PSBlock} (including nested blocks) and replaces any \texttt{PSSymbol} that refers to a built-in operator with a direct \texttt{PSOperator}. That skips dictionary lookups inside tight drawing loops and prevents later redefinitions from accidentally breaking bound procedures.
+
+\section{How the Graphics System Works}
+
+The graphics subsystem lives in four modules (\texttt{Transform}, \texttt{Path}, \texttt{State}, and \texttt{Text}) under \texttt{PostScript.\allowbreak Primitives.\allowbreak Graphics}. All drawing attributes are stored in \texttt{GraphicsState}:
+
+\begin{lstlisting}
+data GraphicsState = GraphicsState
+  { ctm :: !Matrix,                     -- (a, b, c, d, tx, ty)
+    currentPath :: ![PathSegment],
+    currentPoint :: !(Maybe (Double, Double)),
+    rgbColor :: !(Double, Double, Double),
+    lineWidth :: !Double,
+    lineCap :: !Int,
+    lineJoin :: !Int,
+    miterLimit :: !Double,
+    dashArray :: ![Double],
+    dashOffset :: !Double,
+    fontName :: !String,
+    fontSize :: !Double,
+    clipPath :: !(Maybe [PathSegment])
+  }
+\end{lstlisting}
+
+\subsection{Coordinate Transforms and Paths}
+
+PostScript distinguishes between \emph{user space} (where the program draws, affected by \texttt{translate}, \texttt{scale}, \texttt{rotate}, and \texttt{concat}) and \emph{device space} (the fixed page coordinates). In this interpreter, a 2D affine matrix is a 6-tuple \texttt{(a, b, c, d, tx, ty)}, and \texttt{ctm} starts as the identity matrix \texttt{(1, 0, 0, 1, 0, 0)}.
+
+When a path operator like \texttt{moveto}, \texttt{lineto}, or \texttt{curveto} runs, it transforms the incoming user-space coordinates through the current \texttt{ctm} right away and appends the resulting \texttt{PathSegment} in device space. That matches PostScript's rule that changing the CTM \emph{after} constructing a path does not warp the segments already in \texttt{currentPath}. When an operator needs the current point back in user space—such as \texttt{currentpoint}, \texttt{rmoveto}, or \texttt{rlineto}—\texttt{getUserCurrentPoint} inverts \texttt{ctm} and maps \texttt{currentPoint} back.
+
+Circular arcs (\texttt{arc} and \texttt{arcn}) are a good example of why transforming at path-construction time matters. If the CTM has non-uniform scaling (say, \texttt{2 1 scale}), a circle in user space should become an ellipse in device space. In \texttt{Path.hs}, \texttt{addArc} splits each arc into spans of at most $90^\circ$, approximates each span as a cubic B\'ezier curve using $k = \frac{4}{3}\tan(\Delta\theta / 4)$, and transforms the B\'ezier control points by \texttt{ctm}. That handles arbitrary scaling, rotation, and skewing without needing a separate ellipse primitive.
+
+\subsection{Graphics State, Colors, Clipping, and Text}
+
+PostScript programs often isolate local coordinate changes or colors with \texttt{gsave} and \texttt{grestore}. \texttt{psGsave} pushes a copy of \texttt{gState} onto \texttt{gStateStack}, and \texttt{psGrestore} pops it back. Unlike \texttt{save} and \texttt{restore}, \texttt{gsave} leaves \texttt{dictHeap} and \texttt{arrayHeap} untouched.
+
+Color operators (\texttt{setrgbcolor}, \texttt{setgray}, \texttt{setcmykcolor}, \texttt{sethsbcolor}) all convert their inputs into clamped $[0, 1]$ RGB triples stored in \texttt{rgbColor}. Clipping operators (\texttt{clip} and \texttt{eoclip}) record the current path in \texttt{clipPath} without clearing \texttt{currentPath}, whereas painting operators (\texttt{stroke}, \texttt{fill}, \texttt{eofill}) emit a \texttt{GraphicCommand} and then clear \texttt{currentPath} and \texttt{currentPoint}.
+
+Text support in \texttt{Text.hs} models fonts as dictionaries on \texttt{dictHeap} containing \texttt{"FontName"} and \texttt{"Scale"}. Operators like \texttt{findfont}, \texttt{scalefont}, \texttt{makefont}, and \texttt{setfont} read and update those entries, while \texttt{show} (and variants \texttt{ashow}, \texttt{widthshow}, \texttt{awidthshow}, \texttt{kshow}) emits a \texttt{DrawText} command and advances \texttt{currentPoint} using an approximate character width scaled by \texttt{fontSize}.
+
+\section{How the SVG Renderer Works}
+
+The SVG backend in \texttt{Render.hs} (\texttt{PostScript.Primitives.Graphics.Render}) translates the list of \texttt{GraphicCommand}s (defined in \texttt{PostScript.Types}) produced during execution into valid SVG 1.1 markup.
+
+\begin{lstlisting}
+data GraphicCommand
+  = DrawStroke GraphicsState [PathSegment]
+  | DrawFill GraphicsState Bool [PathSegment]
+  | DrawText GraphicsState (Double, Double) String
+  | DrawPage
+  deriving (Show, Eq)
+\end{lstlisting}
+
+\subsection{Flipping the Coordinate System}
+
+PostScript puts $(0, 0)$ at the bottom-left corner of the page with $y$ increasing upward, while SVG puts $(0, 0)$ at the top-left with $y$ increasing downward. Instead of rewriting every path coordinate during rendering, \texttt{generateSVGDocument} wraps the entire page in a single group transform:
+\begin{quote}
+\texttt{<g transform="translate(0, 792) scale(1, -1)">}
+\end{quote}
+using US Letter page dimensions ($612 \times 792\,\text{pt}$) in the CLI.
+
+That outer Y-flip creates one immediate problem for text: if you draw a \texttt{<text>} element inside a \texttt{scale(1, -1)} group, the letters come out upside down. To fix this, \texttt{renderTextToSVG} attaches a local \texttt{transform="matrix(a*sgn, b*sgn, -c*sgn, -d*sgn, x, y)"} to each \texttt{<text>} element. Negating the $c$ and $d$ components cancels the outer Y-flip locally at $(x, y)$ while keeping any user-space rotation or scaling from the CTM intact.
+
+\subsection{Paths, Strokes, Clips, and Pages}
+
+Each \texttt{GraphicCommand} maps to SVG as follows:
+\begin{itemize}
+    \item \textbf{Path geometry:} \texttt{renderPathToSVG} converts \texttt{MoveTo}, \texttt{LineTo}, \texttt{CurveTo}, and \texttt{ClosePath} directly to SVG \texttt{M}, \texttt{L}, \texttt{C}, and \texttt{Z} path commands, and converts \texttt{Arc}/\texttt{ArcN} into SVG \texttt{A} commands by computing the endpoint and the \texttt{large-arc} and \texttt{sweep} flags.
+    \item \textbf{Strokes and fills:} \texttt{renderStrokeToSVG} translates \texttt{lineCap}, \texttt{lineJoin}, \texttt{miterLimit}, and dash settings into SVG stroke attributes. Because SVG applies stroke widths after path coordinates are placed, \texttt{lineWidth} and \texttt{dashArray} are scaled by $\sqrt{|ad - bc|}$ from the CTM determinant. \texttt{renderFillToSVG} sets \texttt{fill-rule="evenodd"} when the boolean flag from \texttt{eofill} is true.
+    \item \textbf{Clipping:} When \texttt{clipPath} is present on the snapshot's \texttt{GraphicsState}, \texttt{wrapWithClip} wraps the element in a \texttt{<clipPath>} definition with a deterministic hash ID (\texttt{clip\_<hash>}) and a \texttt{<g clip-path="url(\#...)">} wrapper.
+    \item \textbf{Multi-page documents:} Every \texttt{showpage} call emits a \texttt{DrawPage} marker. \texttt{splitByPages} partitions the command stream at each \texttt{DrawPage}, and \texttt{app/Main.hs} either writes numbered files (\texttt{name\_1.svg}, \texttt{name\_2.svg}, \dots) or selects a single page with \texttt{--page}.
+\end{itemize}
+
+\section{GUI Viewer and Testing}
+
+Aside from the CLI, the repository includes a Gloss-based GUI (\texttt{postscript-gui} in \texttt{app-gui/}) and a three-part test suite (\texttt{test/Spec.hs}).
+
+The GUI renders the same \texttt{GraphicCommand} pages onto a white $612 \times 792\,\text{pt}$ \texttt{paperCanvas} and displays reference \texttt{.jpg} images alongside them, with keyboard and mouse controls for panning, zooming, stepping through pages, and cycling across test files. Having a live side-by-side view made it much easier to spot subtle bugs in arc directions, line joins, and CTM transforms on fractal and geometric test files.
+
+Automated verification in \texttt{test/Spec.hs} is organized into three sections:
+\begin{enumerate}[itemsep=2pt, topsep=4pt]
+    \item \textbf{QuickCheck properties:} Unit properties covering stack operations, arithmetic, dictionary scoping, control flow, matrix math, path bounding boxes, graphics state isolation, and text advancement.
+    \item \textbf{Integration programs:} End-to-end PostScript programs under \texttt{test/programs/} that check final stack values and printed output.
+    \item \textbf{Differential tests:} Scripts in \texttt{test/output\_tests/} that run through both this interpreter and Ghostscript (\texttt{gs}) to compare behavior against a reference PostScript implementation.
+\end{enumerate}
+
+\section{Challenges and Limitations}
+
+A few parts of PostScript took more iteration than expected. Getting \texttt{gsave}, \texttt{grestore}, \texttt{save}, and \texttt{restore} right required separating \texttt{gStateStack} from the heap snapshots, since \texttt{grestore} must undo graphics changes without reverting dictionary mutations made inside a \texttt{gsave} block. Keeping text upright inside an SVG document whose root group flips the Y-axis also required careful matrix sign handling once rotations and negative font scales were involved.
+
+There are also clear scope limits. Because the interpreter does not parse Type 1 or TrueType font files, \texttt{stringwidth} and text advancement use a fixed width estimate rather than real glyph metrics, and \texttt{charpath} only approximates outlines. Raster operators (like \texttt{image}) are not implemented either, as the focus was on vector paths, transforms, and PostScript's core execution model. Even with those limits, the interpreter handles recursive fractal drawings, multi-page documents, clipping, and general PostScript programs reliably.
 
 \end{document}
